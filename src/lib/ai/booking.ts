@@ -15,7 +15,7 @@ export { BOOKING_TEXT_MAX, type BookingClient, type BookingSuggestion };
  * ser da profissional, data e hora precisam ser válidas). Nada é gravado aqui: a sugestão preenche o
  * rascunho do fluxo de agendamento e a profissional confirma no resumo, com o botão "Agendar" de sempre.
  *
- * Este arquivo não depende do Next nem do Supabase: recebe tudo por parâmetro, para ser testado com um
+ * Este arquivo não depende do Next nem do banco: recebe tudo por parâmetro, para ser testado com um
  * modelo simulado.
  */
 

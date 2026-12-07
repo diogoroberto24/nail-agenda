@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { signupSchema } from "./schemas";
-import { classifySignupError, signupErrorMessage, SIGNUP_MESSAGES } from "./signup-errors";
+import { SIGNUP_MESSAGES } from "./signup-errors";
 
 const valid = { fullName: "Maria Souza", email: "maria@exemplo.com", password: "senha-1234", confirmPassword: "senha-1234", inviteCode: "convite-123" };
 
@@ -33,21 +33,6 @@ describe("validação do cadastro", () => {
 });
 
 describe("mensagens de erro do cadastro", () => {
-  it("o erro genérico do banco vira código de convite inválido", () => {
-    expect(classifySignupError({ status: 500, code: "unexpected_failure", message: "Database error saving new user" })).toBe("invite");
-    expect(signupErrorMessage({ status: 500, message: "Database error saving new user" }).message).toBe("Código de convite inválido.");
-  });
-
-  it("e-mail já cadastrado, senha fraca, limite e rede", () => {
-    expect(classifySignupError({ status: 422, code: "user_already_exists" })).toBe("exists");
-    expect(classifySignupError({ status: 400, message: "User already registered" })).toBe("exists");
-    expect(classifySignupError({ status: 422, code: "weak_password" })).toBe("weak-password");
-    expect(classifySignupError({ status: 429 })).toBe("rate-limit");
-    expect(classifySignupError({ status: 422, code: "signup_disabled" })).toBe("disabled");
-    expect(classifySignupError({ status: 0 })).toBe("network");
-    expect(classifySignupError({ status: 418 })).toBe("unknown");
-  });
-
   it("nenhuma mensagem revela detalhes internos", () => {
     for (const m of Object.values(SIGNUP_MESSAGES)) expect(m).not.toMatch(/trigger|database|sql/i);
   });

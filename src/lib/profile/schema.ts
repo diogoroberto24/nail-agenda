@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-/** O Supabase aceita senhas de até 72 caracteres (limite do bcrypt). */
+/** Senhas de 8 a 72 caracteres (72 é o limite do bcrypt, formato das senhas antigas). */
 export const MIN_PASSWORD = 8;
 export const MAX_PASSWORD = 72;
 

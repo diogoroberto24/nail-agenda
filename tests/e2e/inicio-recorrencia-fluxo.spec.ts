@@ -8,7 +8,7 @@ import {
 
 /**
  * Início: os atendimentos de uma recorrência só aparecem se forem da semana atual (segunda a domingo).
- * Os 6 meses reservados à frente não enchem "Próximos atendimentos". Exige a migração 20261012000001.
+ * Os 6 meses reservados à frente não enchem "Próximos atendimentos".
  */
 test("Início mostra da recorrência só a semana atual; atendimentos avulsos continuam como antes", async ({
   page,

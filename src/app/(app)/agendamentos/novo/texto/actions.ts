@@ -25,7 +25,7 @@ const ERRORS = {
 /**
  * Interpreta o texto do agendamento com IA. Não grava nada: devolve uma sugestão já conferida contra
  * o banco, que a tela usa para preencher o rascunho do agendamento.
- * As buscas rodam com o cliente Supabase da usuária, então a RLS vale também para o que a IA consulta.
+ * As buscas rodam com o acesso da usuária ao banco, então a RLS vale também para o que a IA consulta.
  */
 export async function interpretBookingTextAction(text: string): Promise<InterpretResult> {
   const me = await getCurrentProfessional();

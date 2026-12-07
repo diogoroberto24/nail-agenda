@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
-// Testes contra o Supabase REAL (precisa do .env.local). Uso: npm run test:integration
+// Testes contra o banco de TESTES do Neon (precisa do .env.local). Uso: npm run test:integration
 export default defineConfig({
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   test: {

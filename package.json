@@ -8,8 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "seed": "node --env-file=.env.local scripts/seed.mjs",
-    "test:db": "node tests/db/rls.test.mjs && node tests/db/neon.test.mjs",
-    "test:supabase": "node --env-file=.env.local tests/integration/supabase-rls.mjs",
+    "test:db": "node tests/db/neon.test.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:integration": "node --env-file=.env.local node_modules/vitest/vitest.mjs run --config vitest.integration.config.mts",
@@ -17,15 +16,12 @@
     "test:e2e": "playwright test",
     "backup": "node --env-file=.env.local scripts/backup.mjs",
     "restore": "node --env-file=.env.local scripts/restore.mjs",
-    "neon:setup": "node --env-file=.env.local scripts/neon-setup.mjs",
-    "migrate:supabase": "node --env-file=.env.local scripts/migrate-from-supabase.mjs"
+    "neon:setup": "node --env-file=.env.local scripts/neon-setup.mjs"
   },
   "dependencies": {
     "@ai-sdk/google": "^4.0.107",
     "@base-ui/react": "^1.8.0",
     "@hookform/resolvers": "^5.9.1",
-    "@supabase/ssr": "^0.12.7",
-    "@supabase/supabase-js": "^2.117.3",
     "ai": "^7.0.155",
     "bcryptjs": "^3.0.3",
     "better-auth": "^1.7.30",

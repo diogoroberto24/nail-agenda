@@ -1,11 +1,14 @@
+import { existsSync } from "node:fs";
 import { defineConfig } from "@playwright/test";
+
+if (existsSync(".env.local")) process.loadEnvFile(".env.local");
 
 /**
  * Testes de ponta a ponta em tela de celular, contra o app compilado (npm run build + start)
- * e o Supabase REAL do .env.local. Usam o Microsoft Edge já instalado (nenhum navegador é baixado).
+ * e o banco de TESTES do Neon (nunca o banco de verdade). Usam o Microsoft Edge já instalado (nenhum navegador é baixado).
  * Uso: npm run test:e2e
  *
- * A sessão das testes é criada pela API com a conta de teste do seed (não se digita senha em formulário).
+ * A sessão dos testes é criada pelo Better Auth com uma conta de teste temporária (não se digita senha em formulário).
  */
 const PORT = 3100;
 const BASE_URL = `http://localhost:${PORT}`;
@@ -33,10 +36,13 @@ export default defineConfig({
   globalTeardown: "./tests/e2e/global-teardown.ts",
   use: { baseURL: BASE_URL, trace: "retain-on-failure", screenshot: "only-on-failure" },
   webServer: {
-    command: `npm run build && npx next start -p ${PORT}`,
+    // E2E_SKIP_BUILD=1 usa o build que já existe (útil quando o build acabou de ser feito)
+    command: process.env.E2E_SKIP_BUILD ? `npx next start -p ${PORT}` : `npm run build && npx next start -p ${PORT}`,
     url: `${BASE_URL}/login`,
     timeout: 300_000,
     reuseExistingServer: false,
+    // o servidor dos testes usa o banco de TESTES e o endereço local
+    env: { DATABASE_URL: process.env.TEST_DATABASE_URL ?? "", BETTER_AUTH_URL: BASE_URL },
   },
   projects: [
     // visitante sem login: proteção de rotas, tela de login e manifesto do app

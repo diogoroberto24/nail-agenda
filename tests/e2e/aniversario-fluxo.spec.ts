@@ -3,7 +3,7 @@ import { MARK, readFixture } from "./helpers";
 
 /**
  * Aniversário da cliente no celular (390 × 844): campo no cadastro, ficha e "Aniversariantes de hoje" no Início.
- * Exige a migração 20261011000001 aplicada no Supabase.
+ * Usa o banco de TESTES do Neon.
  */
 test.describe.configure({ mode: "serial" });
 

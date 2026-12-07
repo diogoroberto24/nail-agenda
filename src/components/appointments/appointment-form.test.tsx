@@ -66,7 +66,7 @@ describe("AppointmentForm", () => {
 
   it("não envia sem cliente, serviço e horário, e mostra os erros junto dos campos", async () => {
     const { actions, user } = setup();
-    await user.click(screen.getByRole("button", { name: "Agendar" }));
+    await user.click(await screen.findByRole("button", { name: "Agendar" }, { timeout: 5000 }));
     expect(await screen.findByText("Escolha a cliente.")).toBeInTheDocument();
     expect(screen.getByText("Escolha o serviço.")).toBeInTheDocument();
     expect(screen.getByText("Informe um horário válido.")).toBeInTheDocument();
@@ -116,7 +116,7 @@ describe("AppointmentForm", () => {
     await pickClient(user);
     await user.click(screen.getByRole("radio", { name: /Esmaltação/ }));
     await user.type(screen.getByLabelText("Horário"), "10:00");
-    await user.click(screen.getByRole("button", { name: "Agendar" }));
+    await user.click(await screen.findByRole("button", { name: "Agendar" }, { timeout: 5000 }));
 
     await waitFor(() => expect(push).toHaveBeenCalledWith("/agenda?data=2031-03-10&destaque=a-1"));
     const [attemptId, sent, confirm] = (actions.create as ReturnType<typeof vi.fn>).mock.calls[0];
@@ -132,14 +132,14 @@ describe("AppointmentForm", () => {
     await pickClient(user);
     await user.click(screen.getByRole("radio", { name: /Esmaltação/ }));
     await user.type(screen.getByLabelText("Horário"), "10:20");
-    await user.click(screen.getByRole("button", { name: "Agendar" }));
+    await user.click(await screen.findByRole("button", { name: "Agendar" }, { timeout: 5000 }));
 
     expect(await screen.findByText("Você já tem atendimento neste horário.")).toBeInTheDocument();
     expect(screen.getByText(/10:00 às 10:40, Joana/)).toBeInTheDocument();
     expect(push).not.toHaveBeenCalled();
     expect(screen.getByLabelText("Horário")).toHaveValue("10:20");
 
-    await user.click(screen.getByRole("button", { name: "Agendar mesmo assim" }));
+    await user.click(await screen.findByRole("button", { name: "Agendar mesmo assim" }, { timeout: 5000 }));
     await waitFor(() => expect(push).toHaveBeenCalledWith("/agenda?data=2031-03-10&destaque=a-2"));
     expect(create).toHaveBeenLastCalledWith(expect.any(String), expect.anything(), true);
   });
@@ -161,13 +161,13 @@ describe("AppointmentForm", () => {
     await pickClient(user);
     await user.click(screen.getByRole("radio", { name: /Esmaltação/ }));
     await user.type(screen.getByLabelText("Horário"), "10:00");
-    await user.click(screen.getByRole("button", { name: "Agendar" }));
+    await user.click(await screen.findByRole("button", { name: "Agendar" }, { timeout: 5000 }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Verifique a conexão");
     expect(screen.getByLabelText("Horário")).toHaveValue("10:00");
     expect(screen.getByRole("radio", { name: /Esmaltação/ })).toHaveAttribute("aria-checked", "true");
 
-    await user.click(screen.getByRole("button", { name: "Agendar" }));
+    await user.click(await screen.findByRole("button", { name: "Agendar" }, { timeout: 5000 }));
     await waitFor(() => expect(push).toHaveBeenCalled());
     const ids = create.mock.calls.map((c) => c[0]);
     expect(ids[0]).toBe(ids[1]); // reenvio idempotente: nunca cria duplicado
@@ -180,7 +180,7 @@ describe("AppointmentForm", () => {
     await pickClient(user);
     await user.click(screen.getByRole("radio", { name: /Esmaltação/ }));
     await user.type(screen.getByLabelText("Horário"), "10:00");
-    await user.click(screen.getByRole("button", { name: "Agendar" }));
+    await user.click(await screen.findByRole("button", { name: "Agendar" }, { timeout: 5000 }));
 
     const busy = await screen.findByRole("button", { name: /Salvando/ });
     expect(busy).toBeDisabled();
@@ -235,7 +235,7 @@ describe("AppointmentForm", () => {
     await pickClient(user);
     await user.click(screen.getByRole("radio", { name: /Esmaltação/ }));
     await user.type(screen.getByLabelText("Horário"), "10:00");
-    await user.click(screen.getByRole("button", { name: "Agendar" }));
+    await user.click(await screen.findByRole("button", { name: "Agendar" }, { timeout: 5000 }));
     await waitFor(() => expect(push).toHaveBeenCalledTimes(1));
 
     // o Next mantém a tela montada: ao voltar, ela precisa estar limpa
@@ -248,7 +248,7 @@ describe("AppointmentForm", () => {
     await pickClient(user);
     await user.click(screen.getByRole("radio", { name: /Alongamento/ }));
     await user.type(screen.getByLabelText("Horário"), "15:00");
-    await user.click(screen.getByRole("button", { name: "Agendar" }));
+    await user.click(await screen.findByRole("button", { name: "Agendar" }, { timeout: 5000 }));
     await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
     expect(create.mock.calls[1][0]).not.toBe(create.mock.calls[0][0]);
   });

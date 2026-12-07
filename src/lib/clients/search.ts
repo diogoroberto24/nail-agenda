@@ -1,22 +1,26 @@
 import { digitsOnly } from "@/lib/phone";
 
+/** Padrões (LIKE) da busca de clientes por nome ou telefone. Vão sempre como parâmetros da consulta. */
+export type ClientSearch = { namePattern: string; phonePattern: string | null };
+
 /**
- * Monta o filtro `or` (PostgREST) da busca de clientes por nome ou telefone.
- *
- * - Caracteres que fariam parte da sintaxe do filtro (vírgula, parênteses, asterisco, aspas e barra
- *   invertida) viram espaço, para o texto digitado nunca virar um filtro diferente do pretendido.
- * - `%` e `_` são curingas do LIKE: são ESCAPADOS (`\%`, `\_`), então buscar "Ana_Maria" procura
- *   exatamente esse texto.
+ * Monta a busca de clientes por nome ou telefone.
+ * - `%`, `_` e `\` são curingas/escape do LIKE: são ESCAPADOS, então buscar "Ana_Maria" procura exatamente esse texto.
  * - Telefone só entra na busca quando há pelo menos 3 dígitos.
  * Devolve null se não sobrar nada para buscar.
  */
-export function buildClientSearchFilter(q: string): string | null {
-  const term = q.replace(/[,()*"\\]/g, " ").replace(/\s+/g, " ").trim();
+export function buildClientSearch(q: string): ClientSearch | null {
+  const term = q.replace(/\s+/g, " ").trim();
   if (!term) return null;
-
-  const likeSafe = term.replace(/[%_]/g, (c) => `\\${c}`);
-  const filters = [`full_name.ilike.*${likeSafe}*`];
+  const likeSafe = term.replace(/[\\%_]/g, (c) => `\\${c}`);
   const digits = digitsOnly(term);
-  if (digits.length >= 3) filters.push(`phone.ilike.*${digits}*`);
-  return filters.join(",");
+  return { namePattern: `%${likeSafe}%`, phonePattern: digits.length >= 3 ? `%${digits}%` : null };
+}
+
+/**
+ * Trecho SQL da busca (nome sem diferenciar maiúsculas; telefone pelos dígitos), para usar depois de um "and".
+ * `n` é o número do primeiro parâmetro; o trecho usa $n (nome) e $n+1 (telefone, pode ser nulo).
+ */
+export function clientSearchSql(column: { name: string; phone: string }, n: number): string {
+  return `(${column.name} ilike $${n} escape '\\' or ($${n + 1}::text is not null and ${column.phone} like $${n + 1}))`;
 }

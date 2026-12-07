@@ -16,7 +16,7 @@ import { listBusyIntervals, searchActiveClients } from "@/lib/data/appointments"
 import type { BusyInterval } from "@/lib/appointments/slots";
 import { addDays, isValidDateString, zonedDayRange } from "@/lib/timezone";
 import { formatBrazilPhone } from "@/lib/phone";
-import { createClient } from "@/lib/supabase/server";
+import { asProfessional } from "@/lib/db/current";
 
 export type { ConflictInfo, SaveAppointmentResult, SetStatusResult };
 export type PickerClient = { id: string; fullName: string; phone: string };
@@ -40,7 +40,7 @@ export async function checkConflictsAction(input: {
 }): Promise<ConflictInfo[]> {
   const me = await getCurrentProfessional();
   if (!me) return [];
-  return checkConflicts(await createClient(), me, input);
+  return asProfessional(me, (db) => checkConflicts(db, me, input));
 }
 
 export async function createAppointmentAction(
@@ -51,7 +51,7 @@ export async function createAppointmentAction(
   const me = await getCurrentProfessional();
   if (!me) return { ok: false, code: "error", error: SESSION_EXPIRED };
 
-  const result = await createAppointment(await createClient(), me, id, values, confirmConflict);
+  const result = await asProfessional(me, (db) => createAppointment(db, me, id, values, confirmConflict));
   if (result.ok) {
     revalidatePath("/agenda");
     revalidatePath("/clientes");
@@ -67,7 +67,7 @@ export async function updateAppointmentAction(
   const me = await getCurrentProfessional();
   if (!me) return { ok: false, code: "error", error: SESSION_EXPIRED };
 
-  const result = await updateAppointment(await createClient(), me, id, values, confirmConflict);
+  const result = await asProfessional(me, (db) => updateAppointment(db, me, id, values, confirmConflict));
   if (result.ok) {
     revalidatePath("/agenda");
     revalidatePath(`/agendamentos/${id}`);
@@ -85,7 +85,7 @@ export async function setAppointmentStatusAction(
   const me = await getCurrentProfessional();
   if (!me) return { ok: false, error: SESSION_EXPIRED };
 
-  const result = await setAppointmentStatus(await createClient(), me, id, next, expectedCurrent);
+  const result = await asProfessional(me, (db) => setAppointmentStatus(db, me, id, next, expectedCurrent));
   // mesmo quando falha por mudança em outro aparelho, a tela precisa recarregar o estado real
   revalidatePath("/agenda");
   revalidatePath("/");

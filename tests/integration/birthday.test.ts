@@ -1,56 +1,48 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { birthdayPairsFor } from "@/lib/clients/birthday";
+import { listBirthdaysToday } from "@/lib/queries/clients";
+import { as, cleanup, newProfessional, one, owner, testSalon, type Session } from "./neon-helpers";
 
 /**
- * Aniversário da cliente contra o Supabase REAL (exige a migração 20261011000001 aplicada).
- * A consulta de "aniversariantes de hoje" é a mesma de src/lib/data/clients.ts (listBirthdaysToday).
+ * Aniversário da cliente no banco de TESTES do Neon, com a MESMA consulta do Início (listBirthdaysToday).
  */
-const env = process.env;
-const url = env.NEXT_PUBLIC_SUPABASE_URL!;
-const mk = (key: string) => createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
-const admin = mk(env.SUPABASE_SECRET_KEY!);
-
 const MARK = "__teste_aniversario__";
-let A: SupabaseClient;
-let B: SupabaseClient;
-let salonId: string;
+let A: Session;
+let B: Session;
 const ids: Record<string, string> = {};
 
-async function birthdaysOn(db: SupabaseClient, today: string) {
-  const filter = birthdayPairsFor(today).map((p) => `and(birth_day.eq.${p.day},birth_month.eq.${p.month})`).join(",");
-  const { data, error } = await db.from("clients").select("id, full_name, phone, birth_year").is("archived_at", null).or(filter).limit(100);
-  expect(error).toBeNull();
-  return (data ?? []).filter((c) => c.full_name.startsWith(MARK)).map((c) => c.full_name.replace(`${MARK} `, "")).sort();
+async function birthdaysOn(who: Session, today: string) {
+  const rows = await as(who, (db) => listBirthdaysToday(db, today));
+  return rows
+    .filter((c) => c.full_name.startsWith(MARK))
+    .map((c) => c.full_name.replace(`${MARK} `, ""))
+    .sort();
 }
 
 beforeAll(async () => {
-  const login = async (email: string, password: string) => {
-    const db = mk(env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!);
-    const { error } = await db.auth.signInWithPassword({ email, password });
-    if (error) throw new Error(error.message);
-    return db;
+  const salonId = await testSalon();
+  A = await newProfessional(salonId, "Ana", MARK);
+  B = await newProfessional(salonId, "Bia", MARK);
+  const mkClient = async (key: string, phone: string, birth: [number | null, number | null, number | null], archived = false) => {
+    const { rows } = await owner.query(
+      "insert into public.clients (salon_id, full_name, phone, birth_day, birth_month, birth_year, archived_at) values ($1, $2, $3, $4, $5, $6, $7) returning id",
+      [salonId, `${MARK} ${key}`, phone, ...birth, archived ? new Date().toISOString() : null],
+    );
+    ids[key] = rows[0].id;
   };
-  A = await login(env.SEED_PRO1_EMAIL!, env.SEED_PRO1_PASSWORD!);
-  B = await login(env.SEED_PRO2_EMAIL!, env.SEED_PRO2_PASSWORD!);
-  salonId = (await admin.from("salons").select("id").limit(1).single()).data!.id;
-
-  const mkClient = async (key: string, phone: string, extra: Record<string, unknown>) => {
-    const { data, error } = await admin.from("clients").insert({ salon_id: salonId, full_name: `${MARK} ${key}`, phone, ...extra }).select("id").single();
-    expect(error).toBeNull();
-    ids[key] = data!.id;
-  };
-  await mkClient("Ana (10/10)", "5511944440001", { birth_day: 10, birth_month: 10, birth_year: 1990 });
-  await mkClient("Bia (10/10 sem ano)", "5511944440002", { birth_day: 10, birth_month: 10 });
-  await mkClient("Carla (11/10)", "5511944440003", { birth_day: 11, birth_month: 10 });
-  await mkClient("Dani (10/10 arquivada)", "5511944440004", { birth_day: 10, birth_month: 10, archived_at: new Date().toISOString() });
-  await mkClient("Eva (sem aniversario)", "5511944440005", {});
-  await mkClient("Fabi (29/02)", "5511944440006", { birth_day: 29, birth_month: 2 });
+  await mkClient("Ana (10/10)", "5511944440001", [10, 10, 1990]);
+  await mkClient("Bia (10/10 sem ano)", "5511944440002", [10, 10, null]);
+  await mkClient("Carla (11/10)", "5511944440003", [11, 10, null]);
+  await mkClient("Dani (10/10 arquivada)", "5511944440004", [10, 10, null], true);
+  await mkClient("Eva (sem aniversario)", "5511944440005", [null, null, null]);
+  await mkClient("Fabi (29/02)", "5511944440006", [29, 2, null]);
 });
 
 afterAll(async () => {
-  await admin.from("clients").delete().like("full_name", `${MARK}%`);
+  await cleanup([A, B], MARK);
 });
+
+const updateAs = (who: Session, id: string, birth: [number | null, number | null, number | null]) =>
+  as(who, (db) => db.query("update public.clients set birth_day = $2, birth_month = $3, birth_year = $4 where id = $1 returning id", [id, ...birth]));
 
 describe("aniversariantes no banco real", () => {
   it("lista só quem faz aniversário no dia, ativa, com ou sem ano", async () => {
@@ -77,17 +69,15 @@ describe("aniversariantes no banco real", () => {
   });
 
   it("o banco recusa datas impossíveis e a profissional edita o aniversário (cadastro compartilhado)", async () => {
-    const bad = await A.from("clients").update({ birth_day: 31, birth_month: 2 }).eq("id", ids["Eva (sem aniversario)"]).select("id");
-    expect(bad.error?.message).toMatch(/clients_birthday_valid|check constraint/i);
-    const partial = await A.from("clients").update({ birth_day: 10 }).eq("id", ids["Eva (sem aniversario)"]).select("id");
-    expect(partial.error).not.toBeNull(); // dia sem mês
+    const eva = ids["Eva (sem aniversario)"];
+    await expect(updateAs(A, eva, [31, 2, null])).rejects.toThrow(/clients_birthday_valid|check constraint/i);
+    await expect(updateAs(A, eva, [10, null, null])).rejects.toThrow(/check constraint/i); // dia sem mês
 
-    const ok = await B.from("clients").update({ birth_day: 3, birth_month: 7, birth_year: 1985 }).eq("id", ids["Eva (sem aniversario)"]).select("birth_day, birth_month, birth_year").single();
-    expect(ok.error).toBeNull();
-    expect(ok.data).toEqual({ birth_day: 3, birth_month: 7, birth_year: 1985 });
+    const ok = await updateAs(B, eva, [3, 7, 1985]);
+    expect(ok.rowCount).toBe(1);
+    expect(await one("select birth_day, birth_month, birth_year from public.clients where id = $1", [eva])).toEqual({ birth_day: 3, birth_month: 7, birth_year: 1985 });
 
-    const clear = await A.from("clients").update({ birth_day: null, birth_month: null, birth_year: null }).eq("id", ids["Eva (sem aniversario)"]).select("birth_day").single();
-    expect(clear.error).toBeNull();
-    expect(clear.data?.birth_day).toBeNull();
+    await updateAs(A, eva, [null, null, null]);
+    expect((await one<{ birth_day: number | null }>("select birth_day from public.clients where id = $1", [eva]))!.birth_day).toBeNull();
   });
 });

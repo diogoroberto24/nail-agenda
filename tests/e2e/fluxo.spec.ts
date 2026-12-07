@@ -440,7 +440,8 @@ test.describe("agenda, início e conta", () => {
   test("Sair: encerra a sessão deste aparelho e as páginas privadas voltam a pedir login", async ({ browser }) => {
     loadEnv();
     // sessão própria, para não derrubar a dos outros testes
-    const state = await createSessionState(process.env.SEED_PRO1_EMAIL!, process.env.SEED_PRO1_PASSWORD!);
+    const fx = readFixture();
+    const state = await createSessionState(fx.proA.email, fx.proA.password);
     const context = await browser.newContext({ storageState: state, viewport: { width: 390, height: 844 }, locale: "pt-BR" });
     const page = await context.newPage();
 

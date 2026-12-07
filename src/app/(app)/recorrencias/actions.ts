@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { getCurrentProfessional } from "@/lib/auth/session";
 import { changeRecurrenceFrom, createRecurrence, endRecurrence, previewRecurrence, topUpRecurrences } from "@/lib/recurrence/service";
 import type { ChangeResult, CreateResult, EndResult, PreviewResult } from "@/lib/recurrence/service";
-import { createClient } from "@/lib/supabase/server";
+import { asProfessional } from "@/lib/db/current";
 
 const SESSION_EXPIRED = "Sua sessão expirou. Entre novamente.";
 
@@ -19,13 +19,13 @@ function refresh(clientId?: string) {
 export async function previewRecurrenceAction(values: unknown, ignore?: { recurrenceId: string; fromDate: string }): Promise<PreviewResult> {
   const me = await getCurrentProfessional();
   if (!me) return { ok: false, error: SESSION_EXPIRED };
-  return previewRecurrence(await createClient(), me, values, { ignore });
+  return asProfessional(me, (db) => previewRecurrence(db, me, values, { ignore }));
 }
 
 export async function createRecurrenceAction(id: string, values: unknown, skippedDates: string[]): Promise<CreateResult> {
   const me = await getCurrentProfessional();
   if (!me) return { ok: false, error: SESSION_EXPIRED };
-  const result = await createRecurrence(await createClient(), me, id, values, Array.isArray(skippedDates) ? skippedDates : []);
+  const result = await asProfessional(me, (db) => createRecurrence(db, me, id, values, Array.isArray(skippedDates) ? skippedDates : []));
   if (result.ok) refresh((values as { clientId?: string })?.clientId);
   return result;
 }
@@ -33,7 +33,7 @@ export async function createRecurrenceAction(id: string, values: unknown, skippe
 export async function changeRecurrenceAction(oldId: string, newId: string, values: unknown, skippedDates: string[]): Promise<ChangeResult> {
   const me = await getCurrentProfessional();
   if (!me) return { ok: false, error: SESSION_EXPIRED };
-  const result = await changeRecurrenceFrom(await createClient(), me, oldId, newId, values, Array.isArray(skippedDates) ? skippedDates : []);
+  const result = await asProfessional(me, (db) => changeRecurrenceFrom(db, me, oldId, newId, values, Array.isArray(skippedDates) ? skippedDates : []));
   if (result.ok) {
     refresh((values as { clientId?: string })?.clientId);
     revalidatePath(`/recorrencias/${oldId}`);
@@ -44,7 +44,7 @@ export async function changeRecurrenceAction(oldId: string, newId: string, value
 export async function endRecurrenceAction(id: string, clientId?: string): Promise<EndResult> {
   const me = await getCurrentProfessional();
   if (!me) return { ok: false, error: SESSION_EXPIRED };
-  const result = await endRecurrence(await createClient(), me, id);
+  const result = await asProfessional(me, (db) => endRecurrence(db, me, id));
   if (result.ok) {
     refresh(clientId);
     revalidatePath(`/recorrencias/${id}`);
@@ -57,7 +57,7 @@ export async function topUpRecurrencesAction(): Promise<{ created: number }> {
   const me = await getCurrentProfessional();
   if (!me) return { created: 0 };
   try {
-    const result = await topUpRecurrences(await createClient(), me);
+    const result = await asProfessional(me, (db) => topUpRecurrences(db, me));
     if (result.created > 0) refresh();
     return result;
   } catch {

@@ -1,44 +1,38 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { buildClientSearchFilter } from "@/lib/clients/search";
+import { searchActiveClients } from "@/lib/queries/appointments";
+import { listClients } from "@/lib/queries/clients";
+import { as, cleanup, newProfessional, owner, testSalon, type Session } from "./neon-helpers";
 
-/** A busca de clientes (nome/telefone, com escape de _ e %) contra o Supabase REAL, com a profissional 1 logada. */
-const env = process.env;
-const url = env.NEXT_PUBLIC_SUPABASE_URL!;
-const mk = (key: string) => createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
-const admin = mk(env.SUPABASE_SECRET_KEY!);
-
+/**
+ * Busca de clientes (lista de Clientes e seletor do agendamento) no banco de TESTES do Neon,
+ * com as MESMAS consultas do app (src/lib/queries).
+ */
 const MARK = "__teste_busca__";
-let db: SupabaseClient;
-let salonId: string;
+let A: Session;
 
 async function search(q: string) {
-  const filter = buildClientSearchFilter(q);
-  let query = db.from("clients").select("full_name").like("full_name", `${MARK}%`).is("archived_at", null);
-  if (filter) query = query.or(filter);
-  const { data, error } = await query;
-  expect(error).toBeNull();
-  return (data ?? []).map((c) => c.full_name.replace(`${MARK} `, "")).sort((a, b) => a.localeCompare(b));
+  const rows = await as(A, (db) => listClients(db, { q }));
+  return rows
+    .filter((c) => c.full_name.startsWith(MARK))
+    .map((c) => c.full_name.replace(`${MARK} `, ""))
+    .sort((a, b) => a.localeCompare(b));
 }
 
 beforeAll(async () => {
-  db = mk(env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!);
-  const { error } = await db.auth.signInWithPassword({ email: env.SEED_PRO1_EMAIL!, password: env.SEED_PRO1_PASSWORD! });
-  if (error) throw new Error(error.message);
-  salonId = (await db.from("salons").select("id").single()).data!.id;
-
-  const rows = [
+  const salonId = await testSalon();
+  A = await newProfessional(salonId, "Ana", MARK);
+  for (const [name, phone] of [
     ["Ana_Maria Silva", "5511977770001"],
     ["AnaXMaria Souza", "5511977770002"],
     ["100% Feliz", "5511977770003"],
     ["José da Conceição", "5511977770004"],
-  ].map(([name, phone]) => ({ salon_id: salonId, full_name: `${MARK} ${name}`, phone }));
-  const { error: insertError } = await admin.from("clients").insert(rows);
-  if (insertError) throw new Error(insertError.message);
+  ]) {
+    await owner.query("insert into public.clients (salon_id, full_name, phone) values ($1, $2, $3)", [salonId, `${MARK} ${name}`, phone]);
+  }
 });
 
 afterAll(async () => {
-  await admin.from("clients").delete().like("full_name", `${MARK}%`);
+  await cleanup([A], MARK);
 });
 
 describe("busca de clientes no banco real", () => {
@@ -63,13 +57,20 @@ describe("busca de clientes no banco real", () => {
     expect(await search("977770")).toHaveLength(4);
   });
 
-  it("sem resultado e entradas estranhas não quebram a busca", async () => {
+  it("sem resultado e entradas estranhas não quebram a busca (o texto vai como parâmetro)", async () => {
     expect(await search("zzz-nao-existe")).toEqual([]);
     expect(await search('Ana,archived_at.is.null)"\\')).toEqual([]);
+    expect(await search("'; drop table public.clients; --")).toEqual([]);
     expect(await search("   ")).toHaveLength(4); // sem filtro: lista tudo (dos de teste)
   });
 
   it("acento: a busca diferencia (limitação conhecida) mas o nome completo acha", async () => {
     expect(await search("José")).toEqual(["José da Conceição"]);
+  });
+
+  it("o seletor do agendamento usa a mesma busca e respeita o limite", async () => {
+    const rows = await as(A, (db) => searchActiveClients(db, `${MARK} Ana`, 1));
+    expect(rows).toHaveLength(1);
+    expect(rows[0].full_name.startsWith(`${MARK} Ana`)).toBe(true);
   });
 });

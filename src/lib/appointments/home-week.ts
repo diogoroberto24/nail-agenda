@@ -11,12 +11,10 @@ export function weekEndUtc(today: string): Date {
   return zonedDateTimeToUtc(addDays(startOfWeek(today, 1), 7), "00:00");
 }
 
-/** Filtro do PostgREST: atendimento avulso, ou de recorrência que começa antes do fim da semana. */
-export function recurrenceWeekFilter(until: Date): string {
-  return `recurrence_id.is.null,start_at.lt.${until.toISOString()}`;
-}
-
-/** Aplica o filtro a uma consulta do Supabase (qualquer builder que aceite `.or`). */
-export function limitRecurrencesToWeek<Q extends { or: (filter: string) => Q }>(query: Q, until: Date): Q {
-  return query.or(recurrenceWeekFilter(until));
+/**
+ * Trecho SQL (para depois de um "and"): atendimento avulso, ou de recorrência que começa antes do fim da semana.
+ * `n` é o número do parâmetro com o instante de fim da semana; `alias` é o prefixo da tabela (ex.: "a.").
+ */
+export function recurrenceWeekSql(n: number, alias = ""): string {
+  return `(${alias}recurrence_id is null or ${alias}start_at < $${n})`;
 }

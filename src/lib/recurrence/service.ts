@@ -1,12 +1,14 @@
 /**
- * Recorrência de atendimentos: criar, repor, alterar e encerrar. Recebe o cliente Supabase da usuária logada
- * (a RLS continua valendo) e a profissional já autenticada; não depende do Next.js, então é testável contra o
- * banco real. A recorrência é uma regra PRIVADA da profissional; cada atendimento gerado é um atendimento comum,
- * ligado à série por (recurrence_id, occurrence_date), par único: gerar duas vezes nunca duplica.
+ * Recorrência de atendimentos: criar, repor, alterar e encerrar. Recebe a transação do banco já aberta "em nome"
+ * da usuária logada (a RLS continua valendo) e a profissional já autenticada; não depende do Next.js, então é
+ * testável contra o banco real. A recorrência é uma regra PRIVADA da profissional; cada atendimento gerado é um
+ * atendimento comum, ligado à série por (recurrence_id, occurrence_date), par único: gerar duas vezes nunca duplica.
+ *
+ * Tudo roda numa única transação: se algo falhar no meio, nada fica "pela metade".
  */
-import type { SupabaseClient } from "@supabase/supabase-js";
 import { OCCUPYING_STATUSES } from "@/lib/appointments/conflicts";
 import type { BusyInterval } from "@/lib/appointments/slots";
+import type { Queryable } from "@/lib/db/with-user";
 import { recurrenceSchema, toRecurrenceRow, toRule, type RecurrenceFormValues } from "@/lib/recurrence/schema";
 import { horizonEnd, occurrenceDates, planOccurrences, type PlannedOccurrence, type RecurrenceRule } from "@/lib/recurrence/rules";
 import { addDays, todayInZone, zonedDateTimeToUtc, zonedDayRange } from "@/lib/timezone";
@@ -14,8 +16,8 @@ import { addDays, todayInZone, zonedDateTimeToUtc, zonedDayRange } from "@/lib/t
 export type Actor = { professionalId: string; salonId: string };
 
 const GENERIC_ERROR = "Não foi possível salvar. Tente de novo.";
+const NOT_FOUND = "Recorrência não encontrada ou já encerrada.";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const CHUNK = 100;
 
 export type RecurrenceRow = {
   id: string;
@@ -43,39 +45,31 @@ export function ruleOf(row: Pick<RecurrenceRow, "frequency" | "interval_days" | 
 }
 
 /** O serviço precisa ser da profissional e estar ativo; a cliente precisa existir e estar ativa. */
-async function validateReferences(supabase: SupabaseClient, actor: Actor, clientId: string, serviceId: string): Promise<string | null> {
-  const { data: service } = await supabase
-    .from("services")
-    .select("id, active")
-    .eq("id", serviceId)
-    .eq("professional_id", actor.professionalId)
-    .maybeSingle();
-  if (!service) return "Serviço não encontrado.";
-  if (!service.active) return "Este serviço está desativado.";
-  const { data: client } = await supabase.from("clients").select("id, archived_at").eq("id", clientId).maybeSingle();
-  if (!client) return "Cliente não encontrada.";
-  if (client.archived_at) return "Esta cliente está arquivada. Reative-a antes de criar a recorrência.";
+async function validateReferences(db: Queryable, actor: Actor, clientId: string, serviceId: string): Promise<string | null> {
+  const { rows: services } = await db.query("select id, active from public.services where id = $1 and professional_id = $2", [serviceId, actor.professionalId]);
+  if (!services[0]) return "Serviço não encontrado.";
+  if (!services[0].active) return "Este serviço está desativado.";
+  const { rows: clients } = await db.query("select id, archived_at from public.clients where id = $1", [clientId]);
+  if (!clients[0]) return "Cliente não encontrada.";
+  if (clients[0].archived_at) return "Esta cliente está arquivada. Reative-a antes de criar a recorrência.";
   return null;
 }
 
 /** Intervalos ocupados da profissional em [from, to] (datas locais). `ignore` tira de cena a parte da série que será substituída. */
 async function loadBusy(
-  supabase: SupabaseClient,
+  db: Queryable,
   professionalId: string,
   from: string,
   to: string,
   ignore?: { recurrenceId: string; fromDate: string },
 ): Promise<BusyInterval[]> {
-  const { data, error } = await supabase
-    .from("appointments")
-    .select("start_at, end_at, status, recurrence_id, occurrence_date")
-    .eq("professional_id", professionalId)
-    .in("status", [...OCCUPYING_STATUSES])
-    .lt("start_at", zonedDayRange(to).end.toISOString())
-    .gt("end_at", zonedDayRange(from).start.toISOString())
-    .limit(2000);
-  if (error) throw new Error("Não foi possível conferir a agenda.");
-  return (data ?? [])
+  const { rows } = await db.query(
+    `select start_at, end_at, status, recurrence_id, occurrence_date from public.appointments
+     where professional_id = $1 and status = any($2::text[]) and start_at < $4 and end_at > $3
+     limit 2000`,
+    [professionalId, [...OCCUPYING_STATUSES], zonedDayRange(from).start.toISOString(), zonedDayRange(to).end.toISOString()],
+  );
+  return rows
     .filter((a) => !(ignore && a.recurrence_id === ignore.recurrenceId && a.status === "awaiting_confirmation" && a.occurrence_date >= ignore.fromDate))
     .map((a) => ({ startAt: a.start_at as string, endAt: a.end_at as string }));
 }
@@ -86,7 +80,7 @@ export type PreviewResult =
 
 /** Mostra as datas que seriam criadas, com a marca de conflito, antes de qualquer gravação. */
 export async function previewRecurrence(
-  supabase: SupabaseClient,
+  db: Queryable,
   actor: Actor,
   values: unknown,
   opts: { today?: string; ignore?: { recurrenceId: string; fromDate: string } } = {},
@@ -97,7 +91,7 @@ export async function previewRecurrence(
   const today = opts.today ?? todayInZone();
   if (v.startDate < today) return { ok: false, error: "A data do primeiro atendimento não pode ser passada." };
 
-  const refError = await validateReferences(supabase, actor, v.clientId, v.serviceId);
+  const refError = await validateReferences(db, actor, v.clientId, v.serviceId);
   if (refError) return { ok: false, error: refError };
 
   const until = horizonEnd(today);
@@ -106,59 +100,43 @@ export async function previewRecurrence(
   const dates = occurrenceDates(rule, range);
   if (dates.length === 0) return { ok: false, error: "Nenhum atendimento cabe nos próximos 6 meses com essas datas." };
 
-  const busy = await loadBusy(supabase, actor.professionalId, dates[0], dates[dates.length - 1], opts.ignore);
+  const busy = await loadBusy(db, actor.professionalId, dates[0], dates[dates.length - 1], opts.ignore);
   const occurrences = planOccurrences(rule, v.time, Number(v.durationMinutes), busy, range);
   return { ok: true, occurrences, conflicts: occurrences.filter((o) => o.conflict).length };
 }
 
 /** Insere as ocorrências que ainda não existem para a série; devolve quantas foram criadas. */
 async function insertMissingOccurrences(
-  supabase: SupabaseClient,
+  db: Queryable,
   actor: Actor,
   rec: Pick<RecurrenceRow, "id" | "client_id" | "service_id" | "start_time" | "duration_minutes" | "price" | "notes">,
   dates: string[],
 ): Promise<number> {
   if (dates.length === 0) return 0;
-  let created = 0;
-  // uma segunda passada cobre a corrida entre dois aparelhos: o que o outro criou no meio do caminho já existe
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const { data: existing, error: readError } = await supabase.from("appointments").select("occurrence_date").eq("recurrence_id", rec.id).in("occurrence_date", dates);
-    if (readError) throw new Error("Não foi possível conferir os atendimentos da recorrência.");
-    const have = new Set((existing ?? []).map((e) => e.occurrence_date as string));
-    const missing = dates.filter((d) => !have.has(d));
-    if (missing.length === 0) return created;
-
-    let raced = false;
-    for (let i = 0; i < missing.length; i += CHUNK) {
-      const rows = missing.slice(i, i + CHUNK).map((date) => {
-        const start = zonedDateTimeToUtc(date, hhmm(rec.start_time));
-        return {
-          salon_id: actor.salonId,
-          professional_id: actor.professionalId,
-          client_id: rec.client_id,
-          service_id: rec.service_id,
-          start_at: start.toISOString(),
-          end_at: new Date(start.getTime() + rec.duration_minutes * 60_000).toISOString(),
-          duration_minutes_at_booking: rec.duration_minutes,
-          price_at_booking: Number(rec.price),
-          notes: rec.notes,
-          recurrence_id: rec.id,
-          occurrence_date: date,
-        };
-      });
-      const { error } = await supabase.from("appointments").insert(rows);
-      if (error) {
-        if (error.code === "23505") {
-          raced = true; // alguém criou alguma data ao mesmo tempo: refaz a conferência
-          break;
-        }
-        throw new Error("Não foi possível criar os atendimentos da recorrência.");
-      }
-      created += rows.length;
-    }
-    if (!raced) return created;
-  }
-  return created;
+  const starts = dates.map((date) => zonedDateTimeToUtc(date, hhmm(rec.start_time)));
+  const ends = starts.map((start) => new Date(start.getTime() + rec.duration_minutes * 60_000));
+  // (série, data) é único: o que já existe (ou o que outro aparelho criou ao mesmo tempo) é simplesmente ignorado
+  const result = await db.query(
+    `insert into public.appointments
+       (salon_id, professional_id, client_id, service_id, start_at, end_at, duration_minutes_at_booking, price_at_booking, notes, recurrence_id, occurrence_date)
+     select $1, $2, $3, $4, s, e, $5, $6, $7, $8, d
+     from unnest($9::timestamptz[], $10::timestamptz[], $11::date[]) as t(s, e, d)
+     on conflict (recurrence_id, occurrence_date) where recurrence_id is not null do nothing`,
+    [
+      actor.salonId,
+      actor.professionalId,
+      rec.client_id,
+      rec.service_id,
+      rec.duration_minutes,
+      Number(rec.price),
+      rec.notes,
+      rec.id,
+      starts.map((s) => s.toISOString()),
+      ends.map((e) => e.toISOString()),
+      dates,
+    ],
+  );
+  return result.rowCount ?? 0;
 }
 
 export type CreateResult =
@@ -170,7 +148,7 @@ export type CreateResult =
  * `id` vem do formulário: reenviar a mesma tentativa não cria uma segunda recorrência.
  */
 export async function createRecurrence(
-  supabase: SupabaseClient,
+  db: Queryable,
   actor: Actor,
   id: string,
   values: unknown,
@@ -184,28 +162,33 @@ export async function createRecurrence(
   if (v.startDate < today) return { ok: false, error: "A data do primeiro atendimento não pode ser passada." };
   const skipped = [...new Set(skippedDates.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort();
 
-  const refError = await validateReferences(supabase, actor, v.clientId, v.serviceId);
+  const refError = await validateReferences(db, actor, v.clientId, v.serviceId);
   if (refError) return { ok: false, error: refError };
 
   const dates = occurrenceDates(toRule(v, skipped), { from: v.startDate, until: horizonEnd(today) });
+  const row = toRecurrenceRow(v, skipped);
 
-  const { error } = await supabase
-    .from("recurrences")
-    .insert({ id, salon_id: actor.salonId, professional_id: actor.professionalId, ...toRecurrenceRow(v, skipped) });
-  if (error && error.code !== "23505") return { ok: false, error: GENERIC_ERROR };
-  if (error) {
-    // mesma tentativa reenviada: só segue se a recorrência existir e for desta profissional
-    const { data: mine } = await supabase.from("recurrences").select("id").eq("id", id).eq("professional_id", actor.professionalId).maybeSingle();
-    if (!mine) return { ok: false, error: GENERIC_ERROR };
-  }
-
-  const { data: row } = await supabase.from("recurrences").select(RECURRENCE_COLUMNS).eq("id", id).single();
   try {
-    const created = await insertMissingOccurrences(supabase, actor, row as RecurrenceRow, dates);
+    const inserted = await db.query(
+      `insert into public.recurrences
+         (id, salon_id, professional_id, client_id, service_id, frequency, interval_days, start_date, start_time,
+          duration_minutes, price, notes, end_date, skipped_dates)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::date[])
+       on conflict (id) do nothing
+       returning id`,
+      [id, actor.salonId, actor.professionalId, row.client_id, row.service_id, row.frequency, row.interval_days, row.start_date, row.start_time,
+        row.duration_minutes, row.price, row.notes, row.end_date, row.skipped_dates],
+    );
+    if (inserted.rowCount === 0) {
+      // mesma tentativa reenviada: só segue se a recorrência existir e for desta profissional
+      const { rows } = await db.query("select id from public.recurrences where id = $1 and professional_id = $2", [id, actor.professionalId]);
+      if (!rows.length) return { ok: false, error: GENERIC_ERROR };
+    }
+    const { rows } = await db.query(`select ${RECURRENCE_COLUMNS} from public.recurrences where id = $1`, [id]);
+    const created = await insertMissingOccurrences(db, actor, rows[0] as RecurrenceRow, dates);
     return { ok: true, id, created };
   } catch {
-    // não deixa uma recorrência "pela metade" ativa: encerra e avisa
-    await supabase.from("recurrences").update({ ended_at: new Date().toISOString() }).eq("id", id);
+    // a transação inteira é desfeita: não sobra recorrência "pela metade"
     return { ok: false, error: GENERIC_ERROR };
   }
 }
@@ -214,14 +197,13 @@ export async function createRecurrence(
  * Repõe, para cada recorrência ATIVA da profissional, os atendimentos que faltam até 6 meses à frente.
  * Roda quando ela abre o app; é idempotente. Datas puladas e dias cancelados não são recriados.
  */
-export async function topUpRecurrences(supabase: SupabaseClient, actor: Actor, today: string = todayInZone()): Promise<{ created: number }> {
-  const { data, error } = await supabase.from("recurrences").select(RECURRENCE_COLUMNS).eq("professional_id", actor.professionalId).is("ended_at", null);
-  if (error) throw new Error("Não foi possível carregar as recorrências.");
+export async function topUpRecurrences(db: Queryable, actor: Actor, today: string = todayInZone()): Promise<{ created: number }> {
+  const { rows } = await db.query(`select ${RECURRENCE_COLUMNS} from public.recurrences where professional_id = $1 and ended_at is null`, [actor.professionalId]);
   const until = horizonEnd(today);
   let created = 0;
-  for (const row of (data ?? []) as RecurrenceRow[]) {
+  for (const row of rows as RecurrenceRow[]) {
     const dates = occurrenceDates(ruleOf(row), { from: today, until });
-    created += await insertMissingOccurrences(supabase, actor, row, dates);
+    created += await insertMissingOccurrences(db, actor, row, dates);
   }
   return { created };
 }
@@ -234,41 +216,41 @@ export type EndResult =
  * Cancela, a partir de `fromDate`, os atendimentos da série que ainda aguardam confirmação e corta a regra.
  * Os já confirmados, concluídos ou com falta NÃO são tocados (`kept` diz quantos ficaram).
  */
-async function cutSeries(supabase: SupabaseClient, actor: Actor, recurrenceId: string, fromDate: string): Promise<{ cancelled: number; kept: number } | null> {
-  const { data: rec } = await supabase.from("recurrences").select("id, start_date, ended_at").eq("id", recurrenceId).eq("professional_id", actor.professionalId).maybeSingle();
+async function cutSeries(db: Queryable, actor: Actor, recurrenceId: string, fromDate: string): Promise<{ cancelled: number; kept: number } | null> {
+  const { rows: found } = await db.query("select id, start_date, ended_at from public.recurrences where id = $1 and professional_id = $2", [
+    recurrenceId,
+    actor.professionalId,
+  ]);
+  const rec = found[0];
   if (!rec || rec.ended_at) return null;
 
-  const { data: cancelled, error } = await supabase
-    .from("appointments")
-    .update({ status: "cancelled" })
-    .eq("recurrence_id", recurrenceId)
-    .eq("professional_id", actor.professionalId)
-    .eq("status", "awaiting_confirmation")
-    .gte("occurrence_date", fromDate)
-    .select("id");
-  if (error) throw new Error("Não foi possível cancelar os atendimentos futuros.");
-
-  const { count: kept } = await supabase
-    .from("appointments")
-    .select("id", { count: "exact", head: true })
-    .eq("recurrence_id", recurrenceId)
-    .gte("occurrence_date", fromDate)
-    .in("status", ["confirmed", "completed", "no_show"]);
+  const cancelled = await db.query(
+    `update public.appointments set status = 'cancelled'
+     where recurrence_id = $1 and professional_id = $2 and status = 'awaiting_confirmation' and occurrence_date >= $3`,
+    [recurrenceId, actor.professionalId, fromDate],
+  );
+  const { rows: keptRows } = await db.query(
+    `select count(*)::int as n from public.appointments
+     where recurrence_id = $1 and occurrence_date >= $2 and status in ('confirmed', 'completed', 'no_show')`,
+    [recurrenceId, fromDate],
+  );
 
   // a regra acaba no dia anterior ao corte (ou fica sem data final se o corte é no primeiro dia)
   const lastDay = addDays(fromDate, -1);
-  const patch = { ended_at: new Date().toISOString(), end_date: lastDay >= (rec.start_date as string) ? lastDay : null };
-  const { error: upError } = await supabase.from("recurrences").update(patch).eq("id", recurrenceId).eq("professional_id", actor.professionalId);
-  if (upError) throw new Error("Não foi possível encerrar a recorrência.");
-  return { cancelled: cancelled?.length ?? 0, kept: kept ?? 0 };
+  await db.query("update public.recurrences set ended_at = now(), end_date = $3 where id = $1 and professional_id = $2", [
+    recurrenceId,
+    actor.professionalId,
+    lastDay >= (rec.start_date as string) ? lastDay : null,
+  ]);
+  return { cancelled: cancelled.rowCount ?? 0, kept: keptRows[0].n as number };
 }
 
 /** Encerra a recorrência: cancela os futuros que ainda aguardam confirmação e para de gerar novos. */
-export async function endRecurrence(supabase: SupabaseClient, actor: Actor, id: string, today: string = todayInZone()): Promise<EndResult> {
+export async function endRecurrence(db: Queryable, actor: Actor, id: string, today: string = todayInZone()): Promise<EndResult> {
   if (!UUID.test(id)) return { ok: false, error: "Recorrência não encontrada." };
   try {
-    const r = await cutSeries(supabase, actor, id, today);
-    if (!r) return { ok: false, error: "Recorrência não encontrada ou já encerrada." };
+    const r = await cutSeries(db, actor, id, today);
+    if (!r) return { ok: false, error: NOT_FOUND };
     return { ok: true, ...r };
   } catch {
     return { ok: false, error: GENERIC_ERROR };
@@ -282,9 +264,10 @@ export type ChangeResult =
 /**
  * "Alterar a partir de uma data": encerra a série antiga nessa data (cancelando os futuros que aguardam
  * confirmação; os confirmados ficam) e cria uma série nova, começando em `values.startDate`.
+ * As duas coisas acontecem juntas: se a nova não puder ser criada, a antiga volta como estava.
  */
 export async function changeRecurrenceFrom(
-  supabase: SupabaseClient,
+  db: Queryable,
   actor: Actor,
   oldId: string,
   newId: string,
@@ -296,24 +279,32 @@ export async function changeRecurrenceFrom(
   const parsed = recurrenceSchema.safeParse(values);
   if (!parsed.success) return { ok: false, error: "Confira os campos e tente de novo." };
 
-  const { data: old } = await supabase.from("recurrences").select("id, client_id, ended_at").eq("id", oldId).eq("professional_id", actor.professionalId).maybeSingle();
-  if (!old || old.ended_at) return { ok: false, error: "Recorrência não encontrada ou já encerrada." };
+  const { rows } = await db.query("select id, client_id, ended_at from public.recurrences where id = $1 and professional_id = $2", [oldId, actor.professionalId]);
+  const old = rows[0];
+  if (!old || old.ended_at) return { ok: false, error: NOT_FOUND };
   if (old.client_id !== parsed.data.clientId) return { ok: false, error: "A recorrência é de outra cliente." };
 
-  // primeiro valida e cria a nova (se algo estiver errado, a antiga não é tocada)... mas a nova só pode gerar
-  // depois que a antiga liberar os horários; por isso a antiga é cortada logo antes da geração
   const fromDate = parsed.data.startDate;
-  const refError = await validateReferences(supabase, actor, parsed.data.clientId, parsed.data.serviceId);
+  const refError = await validateReferences(db, actor, parsed.data.clientId, parsed.data.serviceId);
   if (refError) return { ok: false, error: refError };
   if (fromDate < today) return { ok: false, error: "A data do primeiro atendimento não pode ser passada." };
 
+  await db.query("savepoint change_recurrence");
   try {
-    const cut = await cutSeries(supabase, actor, oldId, fromDate);
-    if (!cut) return { ok: false, error: "Recorrência não encontrada ou já encerrada." };
-    const created = await createRecurrence(supabase, actor, newId, values, skippedDates, today);
-    if (!created.ok) return { ok: false, error: created.error };
+    const cut = await cutSeries(db, actor, oldId, fromDate);
+    if (!cut) {
+      await db.query("rollback to savepoint change_recurrence");
+      return { ok: false, error: NOT_FOUND };
+    }
+    const created = await createRecurrence(db, actor, newId, values, skippedDates, today);
+    if (!created.ok) {
+      // devolve a série antiga ao estado anterior
+      await db.query("rollback to savepoint change_recurrence");
+      return { ok: false, error: created.error };
+    }
     return { ok: true, id: newId, created: created.created, cancelled: cut.cancelled, kept: cut.kept };
   } catch {
+    await db.query("rollback to savepoint change_recurrence").catch(() => {});
     return { ok: false, error: GENERIC_ERROR };
   }
 }

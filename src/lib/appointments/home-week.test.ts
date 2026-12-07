@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { limitRecurrencesToWeek, recurrenceWeekFilter, weekEndUtc } from "./home-week";
+import { recurrenceWeekSql, weekEndUtc } from "./home-week";
 
 describe("fim da semana atual (segunda a domingo)", () => {
   it.each([
@@ -16,15 +16,8 @@ describe("fim da semana atual (segunda a domingo)", () => {
 });
 
 describe("filtro de recorrência na tela Início", () => {
-  it("deixa passar o atendimento avulso ou o de recorrência que começa antes do fim da semana", () => {
-    const until = new Date("2026-10-12T03:00:00.000Z");
-    expect(recurrenceWeekFilter(until)).toBe("recurrence_id.is.null,start_at.lt.2026-10-12T03:00:00.000Z");
-  });
-
-  it("aplica o filtro na consulta recebida e devolve a mesma consulta (encadeável)", () => {
-    const calls: string[] = [];
-    const q = { or(f: string) { calls.push(f); return q; } };
-    expect(limitRecurrencesToWeek(q, new Date("2026-10-12T03:00:00.000Z"))).toBe(q);
-    expect(calls).toEqual(["recurrence_id.is.null,start_at.lt.2026-10-12T03:00:00.000Z"]);
+  it("deixa passar o atendimento avulso ou o de recorrência que começa antes do fim da semana (por parâmetro)", () => {
+    expect(recurrenceWeekSql(3)).toBe("(recurrence_id is null or start_at < $3)");
+    expect(recurrenceWeekSql(4, "a.")).toBe("(a.recurrence_id is null or a.start_at < $4)");
   });
 });

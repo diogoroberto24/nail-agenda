@@ -1,8 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import { describe, expect, it } from "vitest";
 import { signupSchema } from "./schemas";
 import { classifySignupError, signupErrorMessage, SIGNUP_MESSAGES } from "./signup-errors";
-import { signUpProfessional } from "./signup";
 
 const valid = { fullName: "Maria Souza", email: "maria@exemplo.com", password: "senha-1234", confirmPassword: "senha-1234", inviteCode: "convite-123" };
 
@@ -52,38 +50,5 @@ describe("mensagens de erro do cadastro", () => {
 
   it("nenhuma mensagem revela detalhes internos", () => {
     for (const m of Object.values(SIGNUP_MESSAGES)) expect(m).not.toMatch(/trigger|database|sql/i);
-  });
-});
-
-function fakeSupabase(response: { data?: { session: unknown }; error?: unknown }) {
-  const signUp = vi.fn().mockResolvedValue({ data: response.data ?? { session: null }, error: response.error ?? null });
-  return { client: { auth: { signUp } } as unknown as SupabaseClient, signUp };
-}
-
-describe("signUpProfessional", () => {
-  it("envia nome e código de convite nos metadados", async () => {
-    const { client, signUp } = fakeSupabase({ data: { session: { access_token: "x" } } });
-    expect(await signUpProfessional(client, { ...valid, fullName: " Maria Souza " })).toEqual({ ok: true });
-    expect(signUp).toHaveBeenCalledWith({
-      email: "maria@exemplo.com",
-      password: "senha-1234",
-      options: { data: { full_name: "Maria Souza", invite_code: "convite-123" } },
-    });
-  });
-
-  it("dados inválidos nem chegam ao Supabase", async () => {
-    const { client, signUp } = fakeSupabase({});
-    expect(await signUpProfessional(client, { ...valid, password: "curta" })).toMatchObject({ ok: false, kind: "validation" });
-    expect(signUp).not.toHaveBeenCalled();
-  });
-
-  it("código recusado pelo banco", async () => {
-    const { client } = fakeSupabase({ error: { status: 500, code: "unexpected_failure", message: "Database error saving new user" } });
-    expect(await signUpProfessional(client, valid)).toEqual({ ok: false, kind: "invite", error: "Código de convite inválido." });
-  });
-
-  it("sem sessão (confirmação de e-mail ligada) avisa a administradora", async () => {
-    const { client } = fakeSupabase({ data: { session: null } });
-    expect(await signUpProfessional(client, valid)).toMatchObject({ ok: false, kind: "confirm-email" });
   });
 });

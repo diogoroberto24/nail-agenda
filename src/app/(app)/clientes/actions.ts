@@ -5,7 +5,7 @@ import { getCurrentProfessional } from "@/lib/auth/session";
 import { clientSchema, toClientRow } from "@/lib/clients/schema";
 import { findClientsByPhone, isUuid } from "@/lib/data/clients";
 import { normalizeBrazilPhone } from "@/lib/phone";
-import { createClient } from "@/lib/supabase/server";
+import { asProfessional } from "@/lib/db/current";
 
 export type DuplicateClient = { id: string; fullName: string; archived: boolean };
 
@@ -43,16 +43,23 @@ export async function createClientAction(values: unknown, allowDuplicate: boolea
     if (duplicates.length) return { ok: false, code: "duplicate", duplicates: toDuplicates(duplicates) };
   }
 
-  const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("clients")
-    .insert({ salon_id: me.salonId, ...row })
-    .select("id")
-    .single();
-  if (error || !data) return { ok: false, code: "error", error: GENERIC_ERROR };
+  let id: string;
+  try {
+    // created_by é preenchido pelo banco com a usuária logada (a RLS confere)
+    const { rows } = await asProfessional(me, (db) =>
+      db.query(
+        `insert into public.clients (salon_id, full_name, phone, notes, birth_day, birth_month, birth_year)
+         values ($1, $2, $3, $4, $5, $6, $7) returning id`,
+        [me.salonId, row.full_name, row.phone, row.notes, row.birth_day, row.birth_month, row.birth_year],
+      ),
+    );
+    id = rows[0].id;
+  } catch {
+    return { ok: false, code: "error", error: GENERIC_ERROR };
+  }
 
   revalidatePath("/clientes");
-  return { ok: true, id: data.id };
+  return { ok: true, id };
 }
 
 export async function updateClientAction(
@@ -73,10 +80,21 @@ export async function updateClientAction(
     if (duplicates.length) return { ok: false, code: "duplicate", duplicates: toDuplicates(duplicates) };
   }
 
-  const supabase = await createClient();
-  const { data, error } = await supabase.from("clients").update(row).eq("id", id).select("id");
-  if (error) return { ok: false, code: "error", error: GENERIC_ERROR };
-  if (!data?.length) return { ok: false, code: "error", error: "Cliente não encontrada." };
+  let updated: number;
+  try {
+    const result = await asProfessional(me, (db) =>
+      db.query(
+        `update public.clients
+         set full_name = $2, phone = $3, notes = $4, birth_day = $5, birth_month = $6, birth_year = $7
+         where id = $1`,
+        [id, row.full_name, row.phone, row.notes, row.birth_day, row.birth_month, row.birth_year],
+      ),
+    );
+    updated = result.rowCount ?? 0;
+  } catch {
+    return { ok: false, code: "error", error: GENERIC_ERROR };
+  }
+  if (updated === 0) return { ok: false, code: "error", error: "Cliente não encontrada." };
 
   revalidatePath("/clientes");
   revalidatePath(`/clientes/${id}`);
@@ -92,14 +110,16 @@ export async function setClientArchivedAction(
   if (!me) return { ok: false, error: SESSION_EXPIRED };
   if (!isUuid(id)) return { ok: false, error: "Cliente não encontrada." };
 
-  const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("clients")
-    .update({ archived_at: archived ? new Date().toISOString() : null })
-    .eq("id", id)
-    .select("id");
-  if (error) return { ok: false, error: GENERIC_ERROR };
-  if (!data?.length) return { ok: false, error: "Cliente não encontrada." };
+  let updated: number;
+  try {
+    const result = await asProfessional(me, (db) =>
+      db.query("update public.clients set archived_at = case when $2::boolean then now() else null end where id = $1", [id, archived]),
+    );
+    updated = result.rowCount ?? 0;
+  } catch {
+    return { ok: false, error: GENERIC_ERROR };
+  }
+  if (updated === 0) return { ok: false, error: "Cliente não encontrada." };
 
   revalidatePath("/clientes");
   revalidatePath(`/clientes/${id}`);

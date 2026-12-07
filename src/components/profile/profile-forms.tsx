@@ -243,7 +243,7 @@ export function EmailForm({ currentEmail, actions = DEFAULT_ACTIONS }: { current
       </Field>
       <Button type="submit" size="lg" className="w-full" disabled={isPending}>
         {isPending && <LoaderCircle className="animate-spin" aria-hidden />}
-        {isPending ? "Enviando..." : "Trocar e-mail"}
+        {isPending ? "Salvando..." : "Trocar e-mail"}
       </Button>
     </form>
   );

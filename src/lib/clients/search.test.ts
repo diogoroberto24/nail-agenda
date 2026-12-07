@@ -1,32 +1,37 @@
 import { describe, expect, it } from "vitest";
-import { buildClientSearchFilter } from "./search";
+import { buildClientSearch, clientSearchSql } from "./search";
 
-describe("buildClientSearchFilter", () => {
-  it("texto vazio ou só símbolos de sintaxe não gera filtro", () => {
-    expect(buildClientSearchFilter("")).toBeNull();
-    expect(buildClientSearchFilter("   ")).toBeNull();
-    expect(buildClientSearchFilter(',()*"\\')).toBeNull();
+describe("buildClientSearch", () => {
+  it("texto vazio não busca nada", () => {
+    expect(buildClientSearch("")).toBeNull();
+    expect(buildClientSearch("   ")).toBeNull();
   });
 
-  it("nome: busca por trecho, sem diferenciar maiúsculas (ilike)", () => {
-    expect(buildClientSearchFilter("maria")).toBe("full_name.ilike.*maria*");
+  it("busca por nome em qualquer parte", () => {
+    expect(buildClientSearch("maria")).toEqual({ namePattern: "%maria%", phonePattern: null });
+    expect(buildClientSearch("  Maria   Silva ")).toEqual({ namePattern: "%Maria Silva%", phonePattern: null });
   });
 
-  it("com 3 ou mais dígitos, também busca no telefone (qualquer formato digitado)", () => {
-    // parênteses viram espaço no nome; o telefone usa só os dígitos
-    expect(buildClientSearchFilter("(11) 98888")).toBe("full_name.ilike.*11 98888*,phone.ilike.*1198888*");
-    expect(buildClientSearchFilter("Ana 12")).toBe("full_name.ilike.*Ana 12*"); // só 2 dígitos: não vira telefone
+  it("com 3 ou mais dígitos também busca pelo telefone (só os dígitos)", () => {
+    expect(buildClientSearch("(11) 98888")).toEqual({ namePattern: "%(11) 98888%", phonePattern: "%1198888%" });
+    expect(buildClientSearch("Ana 12")).toEqual({ namePattern: "%Ana 12%", phonePattern: null }); // só 2 dígitos
   });
 
-  it("caracteres da sintaxe do filtro nunca vazam para o filtro (injeção)", () => {
-    const f = buildClientSearchFilter("ana,archived_at.is.null)")!;
-    expect(f).toBe("full_name.ilike.*ana archived\\_at.is.null*"); // o _ também é escapado
-    expect(f.split(",")).toHaveLength(1); // nenhuma condição extra
+  it("curingas do LIKE são procurados como texto", () => {
+    expect(buildClientSearch("Ana_Maria")!.namePattern).toBe("%Ana\\_Maria%");
+    expect(buildClientSearch("100%")!.namePattern).toBe("%100\\%%");
+    expect(buildClientSearch("a\\b")!.namePattern).toBe("%a\\\\b%");
   });
 
-  it("curingas do LIKE são escapados: _ e % valem como texto, não como curinga", () => {
-    expect(buildClientSearchFilter("Ana_Maria")).toBe("full_name.ilike.*Ana\\_Maria*");
-    // os 3 dígitos de "100" também buscam no telefone
-    expect(buildClientSearchFilter("100%")).toBe("full_name.ilike.*100\\%*,phone.ilike.*100*");
+  it("caracteres que eram perigosos no filtro antigo agora são texto comum (vão como parâmetro)", () => {
+    expect(buildClientSearch("ana,archived_at.is.null)")!.namePattern).toBe("%ana,archived\\_at.is.null)%");
+  });
+});
+
+describe("clientSearchSql", () => {
+  it("usa parâmetros numerados, nunca o texto digitado", () => {
+    expect(clientSearchSql({ name: "c.full_name", phone: "c.phone" }, 2)).toBe(
+      "(c.full_name ilike $2 escape '\\' or ($3::text is not null and c.phone like $3))",
+    );
   });
 });

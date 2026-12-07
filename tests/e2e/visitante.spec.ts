@@ -25,7 +25,7 @@ test.describe("visitante sem login", () => {
 
   test("tela de login: erros junto dos campos, 'lembrar de mim' marcado e senha com mostrar/ocultar", async ({ page }) => {
     await page.goto("/login");
-    await expect(page.getByLabel("Lembrar de mim neste aparelho")).toBeChecked();
+    await expect(page.getByRole("checkbox", { name: "Lembrar de mim neste aparelho" })).toBeChecked();
 
     await page.getByRole("button", { name: "Entrar" }).click();
     await expect(page.getByText("Informe seu e-mail.")).toBeVisible();

@@ -18,11 +18,11 @@ function record(name, ok, detail = "") {
 
 // ---- migrações do Neon (rodadas duas vezes: precisam ser idempotentes)
 for (let round = 0; round < 2; round++) {
-  for (const file of ["0001_base.sql", "0002_schema.sql", "0003_security.sql"]) {
+  for (const file of ["0001_base.sql", "0002_schema.sql", "0003_security.sql", "0005_recurrence_interval_weeks.sql", "0006_recurrence_alt_service.sql"]) {
     await db.exec(readFileSync(MIG + file, "utf8"));
   }
 }
-record("migrações 0001, 0002 e 0003 executam sem erro (e de novo, idempotentes)", true);
+record("migrações 0001, 0002, 0003, 0005 e 0006 executam sem erro (e de novo, idempotentes)", true);
 
 // ---- dados base (superusuária = papel de administração)
 const U = {
@@ -268,12 +268,12 @@ const after = (await rows("select updated_at u from public.clients where id = $1
 record("updated_at é atualizado automaticamente", after > before);
 
 // ---- recorrência (regra privada da profissional + atendimentos gerados)
-const recCols = "salon_id, professional_id, client_id, service_id, frequency, interval_days, start_date, start_time, duration_minutes, price, created_by";
+const recCols = "salon_id, professional_id, client_id, service_id, frequency, interval_days, start_date, start_time, duration_minutes, price, created_by, interval_weeks";
 const newRec = (who, pro, svc, over = {}) => {
-  const v = { frequency: "weekly", interval_days: null, start_date: "2026-11-10", start_time: "10:00", duration_minutes: 40, price: 50, ...over };
+  const v = { frequency: "weekly", interval_days: null, start_date: "2026-11-10", start_time: "10:00", duration_minutes: 40, price: 50, interval_weeks: 1, ...over };
   return as(who, () => db.query(
-    `insert into public.recurrences (${recCols}) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning id`,
-    [S1, pro, C1, svc, v.frequency, v.interval_days, v.start_date, v.start_time, v.duration_minutes, v.price, who],
+    `insert into public.recurrences (${recCols}) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) returning id`,
+    [S1, pro, C1, svc, v.frequency, v.interval_days, v.start_date, v.start_time, v.duration_minutes, v.price, who, v.interval_weeks],
   ));
 };
 const recA = (await newRec(U.A, PA, SA)).rows[0].id;
@@ -285,6 +285,35 @@ await expectError("'a cada X dias' sem X é recusada", () => newRec(U.A, PA, SA,
 await expectError("semanal com X é recusada (X só vale em 'a cada X dias')", () => newRec(U.A, PA, SA, { interval_days: 7 }), /check constraint/i);
 await expectError("X maior que 365 é recusado", () => newRec(U.A, PA, SA, { frequency: "every_days", interval_days: 366 }), /check constraint/i);
 await expectError("X zero é recusado", () => newRec(U.A, PA, SA, { frequency: "every_days", interval_days: 0 }), /check constraint/i);
+record("semanal a cada 2 semanas é aceita", (await newRec(U.A, PA, SA, { interval_weeks: 2 })).rows.length === 1);
+record("semanal a cada 4 semanas é aceita", (await newRec(U.A, PA, SA, { interval_weeks: 4 })).rows.length === 1);
+await expectError("semanal a cada 5 semanas é recusada", () => newRec(U.A, PA, SA, { interval_weeks: 5 }), /check constraint/i);
+await expectError("intervalo de 0 semanas é recusado", () => newRec(U.A, PA, SA, { interval_weeks: 0 }), /check constraint/i);
+await expectError("semanas só valem na semanal (mensal com 2 é recusada)", () => newRec(U.A, PA, SA, { frequency: "monthly", interval_weeks: 2 }), /check constraint/i);
+{
+  const { rows: legacy } = await as(U.A, () => db.query(
+    "insert into public.recurrences (salon_id, professional_id, client_id, service_id, frequency, start_date, start_time, duration_minutes, price, created_by) values ($1, $2, $3, $4, 'weekly', '2026-11-10', '10:00', 40, 50, $5) returning interval_weeks",
+    [S1, PA, C1, SA, U.A],
+  ));
+  record("sem informar as semanas, a recorrência fica 'toda semana' (1)", legacy[0]?.interval_weeks === 1);
+}
+{
+  // dois serviços alternados (0006)
+  const spaA = (await rows("select id from public.services where professional_id = $1 and name = 'Spa'", [PA]))[0].id;
+  const altRec = (over) => {
+    const v = { frequency: "weekly", alt: spaA, dur: 60, price: 80, ...over };
+    return as(U.A, () => db.query(
+      `insert into public.recurrences (salon_id, professional_id, client_id, service_id, frequency, interval_days, start_date, start_time, duration_minutes, price, created_by, alt_service_id, alt_duration_minutes, alt_price)
+       values ($1, $2, $3, $4, $5, $6, '2026-11-10', '10:00', 40, 50, $7, $8, $9, $10) returning id`,
+      [S1, PA, C1, SA, v.frequency, v.frequency === "every_days" ? 10 : null, U.A, v.alt, v.dur, v.price],
+    ));
+  };
+  record("semanal alternando dois serviços da própria profissional é aceita", (await altRec()).rows.length === 1);
+  await expectError("alternado sem duração e preço é recusado", () => altRec({ dur: null, price: null }), /check constraint/i);
+  await expectError("alternar com o mesmo serviço é recusado", () => altRec({ alt: SA }), /check constraint/i);
+  await expectError("alternância só na semanal (mensal é recusada)", () => altRec({ frequency: "monthly" }), /check constraint/i);
+  await expectError("alternar com serviço da colega é recusado", () => altRec({ alt: SB }), /foreign key|violates/i);
+}
 await expectError("frequência desconhecida é recusada", () => newRec(U.A, PA, SA, { frequency: "diaria" }), /check constraint/i);
 await expectError("duração zero é recusada", () => newRec(U.A, PA, SA, { duration_minutes: 0 }), /check constraint/i);
 await expectError("preço negativo é recusado", () => newRec(U.A, PA, SA, { price: -1 }), /check constraint/i);

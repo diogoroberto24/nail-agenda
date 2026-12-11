@@ -56,12 +56,27 @@ async function Recurrence({ params }: { params: PageProps<"/recorrencias/[id]">[
                 {rec.clients.full_name}
               </Link>
             </dd>
-            <dt className="text-taupe-soft">Serviço</dt>
-            <dd className="text-right font-medium text-cocoa">{rec.services?.name ?? "—"}</dd>
-            <dt className="text-taupe-soft">Duração</dt>
-            <dd className="text-right font-medium text-cocoa">{formatDuration(rec.duration_minutes)}</dd>
-            <dt className="text-taupe-soft">Preço</dt>
-            <dd className="text-right font-medium text-cocoa">{formatBRL(rec.price)}</dd>
+            {rec.alt_service_id ? (
+              <>
+                <dt className="text-taupe-soft">Serviço</dt>
+                <dd className="text-right font-medium text-cocoa">
+                  {rec.services?.name ?? "—"} · {formatDuration(rec.duration_minutes)} · {formatBRL(rec.price)}
+                </dd>
+                <dt className="text-taupe-soft">Alterna com</dt>
+                <dd className="text-right font-medium text-cocoa">
+                  {rec.alt_services?.name ?? "—"} · {formatDuration(rec.alt_duration_minutes ?? 0)} · {formatBRL(rec.alt_price ?? 0)}
+                </dd>
+              </>
+            ) : (
+              <>
+                <dt className="text-taupe-soft">Serviço</dt>
+                <dd className="text-right font-medium text-cocoa">{rec.services?.name ?? "—"}</dd>
+                <dt className="text-taupe-soft">Duração</dt>
+                <dd className="text-right font-medium text-cocoa">{formatDuration(rec.duration_minutes)}</dd>
+                <dt className="text-taupe-soft">Preço</dt>
+                <dd className="text-right font-medium text-cocoa">{formatBRL(rec.price)}</dd>
+              </>
+            )}
             <dt className="text-taupe-soft">Primeiro atendimento</dt>
             <dd className="text-right font-medium text-cocoa">{formatDateBR(rec.start_date)}</dd>
             <dt className="text-taupe-soft">Termina</dt>
@@ -93,15 +108,31 @@ async function Recurrence({ params }: { params: PageProps<"/recorrencias/[id]">[
                   const weekday = formatShortWeekday(o.occurrence_date);
                   return (
                     <li key={o.id}>
-                      <Link
-                        href={`/agendamentos/${o.id}`}
-                        className="flex min-h-14 items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-2 active:bg-muted"
-                      >
-                        <span className="font-medium tabular-nums text-cocoa">
-                          {weekday.charAt(0).toUpperCase() + weekday.slice(1)}, {formatDateBR(o.occurrence_date)} · {formatTime(o.start_at)}
-                        </span>
-                        <StatusBadge status={o.status as AppointmentStatus} />
-                      </Link>
+                      {rec.alt_service_id ? (
+                        // com serviços alternados: a data numa linha; o serviço e o status na de baixo
+                        <Link
+                          href={`/agendamentos/${o.id}`}
+                          className="block min-h-14 space-y-1 rounded-xl border border-border bg-card px-4 py-2 active:bg-muted"
+                        >
+                          <span className="block font-medium tabular-nums text-cocoa">
+                            {weekday.charAt(0).toUpperCase() + weekday.slice(1)}, {formatDateBR(o.occurrence_date)} · {formatTime(o.start_at)}
+                          </span>
+                          <span className="flex items-center justify-between gap-3">
+                            <span className="min-w-0 truncate text-sm text-taupe-soft">{o.service_name ?? "Serviço"}</span>
+                            <StatusBadge status={o.status as AppointmentStatus} />
+                          </span>
+                        </Link>
+                      ) : (
+                        <Link
+                          href={`/agendamentos/${o.id}`}
+                          className="flex min-h-14 items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-2 active:bg-muted"
+                        >
+                          <span className="font-medium tabular-nums text-cocoa">
+                            {weekday.charAt(0).toUpperCase() + weekday.slice(1)}, {formatDateBR(o.occurrence_date)} · {formatTime(o.start_at)}
+                          </span>
+                          <StatusBadge status={o.status as AppointmentStatus} />
+                        </Link>
+                      )}
                     </li>
                   );
                 })}

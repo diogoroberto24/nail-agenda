@@ -26,7 +26,9 @@ export function RecurrenceSection({ clientId, items }: { clientId: string; items
                   <span className="block font-medium text-cocoa">
                     {describeRule(ruleOf(r))}, às {r.start_time.slice(0, 5)}
                   </span>
-                  <span className="block truncate text-sm text-taupe-soft">{r.services?.name ?? "Serviço"}</span>
+                  <span className="block truncate text-sm text-taupe-soft">
+                    {r.alt_services ? `Alterna: ${r.services?.name ?? "Serviço"} / ${r.alt_services.name}` : (r.services?.name ?? "Serviço")}
+                  </span>
                 </span>
                 <ChevronRight className="size-5 shrink-0 text-taupe-soft" aria-hidden />
               </Link>

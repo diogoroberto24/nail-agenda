@@ -19,7 +19,7 @@ coloque no `.env.local` como `NEON_OWNER_URL=...`. Esse endereço tem poder tota
 npm run neon:setup
 ```
 O comando:
-- aplica as migrações de `db/migrations/` (0001 a 0004) no banco principal e no banco de testes `nail_agenda_testes`;
+- aplica as migrações de `db/migrations/` (0001 a 0006) no banco principal e no banco de testes `nail_agenda_testes`;
 - cria o usuário restrito do site, `nail_app` (sem superusuário e sem BYPASSRLS, então as regras de segurança
   valem para ele);
 - grava no `.env.local`, sem mostrar senhas: `DATABASE_URL`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`

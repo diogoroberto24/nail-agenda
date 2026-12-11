@@ -19,6 +19,7 @@ let B: Session;
 let clientId: string;
 let svcA: string;
 let svcB: string;
+let svcA2: string;
 
 const values = (over: Record<string, string> = {}) => ({
   clientId,
@@ -78,6 +79,16 @@ beforeAll(async () => {
       )
     ).rows[0].id as string;
   svcA = await mkSvc(A, "Serviço A");
+  // segundo serviço da Ana, para alternar: 90 min e R$ 80,00
+  svcA2 = (
+    await as(A, (db) =>
+      db.query("insert into public.services (salon_id, professional_id, name, default_duration_minutes, default_price) values ($1, $2, $3, 90, 80) returning id", [
+        A.actor.salonId,
+        A.actor.professionalId,
+        `${MARK} Serviço A2`,
+      ]),
+    )
+  ).rows[0].id as string;
   svcB = await mkSvc(B, "Serviço B");
 });
 
@@ -107,6 +118,38 @@ describe("criar", () => {
     if (!r.ok) return;
     const dates = (await occurrencesOf(r.id)).map((o) => o.occurrence_date);
     expect(dates).toEqual(["2031-01-31", "2031-02-28", "2031-03-31", "2031-04-30", "2031-05-31", "2031-06-30"]);
+  });
+
+  it("semanal a cada 2 semanas: mesmo dia da semana, grava o intervalo e a reposição mantém o compasso", async () => {
+    const r = await as(A, (db) => createRecurrence(db, A.actor, mkId(), values({ intervalWeeks: "2", time: "07:00" }), [], TODAY));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const dates = (await occurrencesOf(r.id)).map((o) => o.occurrence_date);
+    expect(dates.slice(0, 4)).toEqual(["2031-01-07", "2031-01-21", "2031-02-04", "2031-02-18"]);
+    expect(dates.every((d) => new Date(`${d}T12:00:00Z`).getUTCDay() === 2)).toBe(true); // todas terças
+    expect(dates.at(-1)! <= HORIZON).toBe(true);
+    const { data } = await pick("recurrences", "frequency, interval_weeks", r.id);
+    expect(data).toMatchObject({ frequency: "weekly", interval_weeks: 2 });
+    // um mês depois, a reposição só acrescenta datas no mesmo compasso de 2 semanas
+    await as(A, (db) => topUpRecurrences(db, A.actor, "2031-02-01"));
+    const after = (await occurrencesOf(r.id)).map((o) => o.occurrence_date);
+    expect(after.slice(0, dates.length)).toEqual(dates);
+    for (let i = 1; i < after.length; i++) {
+      expect((Date.parse(after[i]) - Date.parse(after[i - 1])) / 86_400_000).toBe(14);
+    }
+  });
+
+  it("alterar de toda semana para a cada 2 semanas, a partir de uma data", async () => {
+    const old = await as(A, (db) => createRecurrence(db, A.actor, mkId(), values({ time: "06:00" }), [], TODAY));
+    expect(old.ok).toBe(true);
+    if (!old.ok) return;
+    const r = await as(A, (db) => changeRecurrenceFrom(db, A.actor, old.id, mkId(), values({ time: "06:00", intervalWeeks: "2", startDate: "2031-01-21" }), [], TODAY));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const dates = (await occurrencesOf(r.id)).map((o) => o.occurrence_date);
+    expect(dates.slice(0, 3)).toEqual(["2031-01-21", "2031-02-04", "2031-02-18"]);
+    const kept = (await occurrencesOf(old.id)).filter((o) => o.status !== "cancelled").map((o) => o.occurrence_date);
+    expect(kept).toEqual(["2031-01-07", "2031-01-14"]);
   });
 
   it("a cada 10 dias", async () => {
@@ -238,6 +281,95 @@ describe("repor (ao abrir o app)", () => {
     const total = (await occurrencesOf(r.id)).length;
     await as(A, (db) => topUpRecurrences(db, A.actor, "2031-04-01"));
     expect(await occurrencesOf(r.id)).toHaveLength(total);
+  });
+});
+
+describe("dois serviços alternados", () => {
+  type Occ = { occurrence_date: string; service_id: string; duration_minutes_at_booking: number; price_at_booking: string; start_at: string; end_at: string };
+  const occ = (recId: string) =>
+    all<Occ>(
+      "select occurrence_date, service_id, duration_minutes_at_booking, price_at_booking, start_at, end_at from public.appointments where recurrence_id = $1 order by occurrence_date",
+      [recId],
+    );
+
+  it("alterna os serviços semana a semana, cada um com a duração e o preço padrão dele", async () => {
+    // duração e preço digitados são ignorados: alternando, vale o padrão de cada serviço (A: 40 min / R$ 50; A2: 90 min / R$ 80)
+    const r = await as(A, (db) =>
+      createRecurrence(db, A.actor, mkId(), values({ altServiceId: svcA2, time: "05:00", durationMinutes: "15", price: "1,00" }), [], TODAY),
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const list = await occ(r.id);
+    expect(list.slice(0, 4).map((o) => [o.occurrence_date, o.service_id === svcA2 ? "A2" : "A", o.duration_minutes_at_booking, Number(o.price_at_booking)])).toEqual([
+      ["2031-01-07", "A", 40, 50],
+      ["2031-01-14", "A2", 90, 80],
+      ["2031-01-21", "A", 40, 50],
+      ["2031-01-28", "A2", 90, 80],
+    ]);
+    expect((Date.parse(list[1].end_at) - Date.parse(list[1].start_at)) / 60_000).toBe(90);
+    const { data } = await pick("recurrences", "service_id, duration_minutes, price, alt_service_id, alt_duration_minutes, alt_price", r.id);
+    expect(data).toMatchObject({ service_id: svcA, duration_minutes: 40, alt_service_id: svcA2, alt_duration_minutes: 90 });
+    expect(Number(data!.price)).toBe(50);
+    expect(Number(data!.alt_price)).toBe(80);
+
+    // a reposição, um mês depois, continua a alternância no mesmo compasso
+    await as(A, (db) => topUpRecurrences(db, A.actor, "2031-02-01"));
+    const after = await occ(r.id);
+    after.forEach((o, i) => expect(o.service_id).toBe(i % 2 === 0 ? svcA : svcA2));
+  });
+
+  it("pular uma semana não troca a ordem dos serviços", async () => {
+    const r = await as(A, (db) => createRecurrence(db, A.actor, mkId(), values({ altServiceId: svcA2, time: "04:00", endDate: "2031-01-28" }), ["2031-01-14"], TODAY));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect((await occ(r.id)).map((o) => [o.occurrence_date, o.service_id === svcA2 ? "A2" : "A"])).toEqual([
+      ["2031-01-07", "A"],
+      ["2031-01-21", "A"],
+      ["2031-01-28", "A2"],
+    ]);
+  });
+
+  it("a conferência marca o serviço de cada data e usa a duração dele no conflito", async () => {
+    const p = await as(A, (db) => previewRecurrence(db, A.actor, values({ altServiceId: svcA2, time: "03:00", endDate: "2031-01-21" }), { today: TODAY }));
+    expect(p.ok).toBe(true);
+    if (!p.ok) return;
+    expect(p.occurrences.map((o) => [o.date, o.alt])).toEqual([
+      ["2031-01-07", false],
+      ["2031-01-14", true],
+      ["2031-01-21", false],
+    ]);
+    expect((Date.parse(p.occurrences[1].endAt) - Date.parse(p.occurrences[1].startAt)) / 60_000).toBe(90);
+  });
+
+  it("recusa: alternar com serviço da colega, desativado, igual ao principal ou fora da semanal", async () => {
+    expect(await as(A, (db) => createRecurrence(db, A.actor, mkId(), values({ altServiceId: svcB, time: "02:00" }), [], TODAY))).toMatchObject({ ok: false });
+    expect(await as(A, (db) => createRecurrence(db, A.actor, mkId(), values({ altServiceId: svcA, time: "02:00" }), [], TODAY))).toMatchObject({ ok: false });
+    // mensal ignora a alternância (só vale na semanal)
+    const m = await as(A, (db) => createRecurrence(db, A.actor, mkId(), values({ frequency: "monthly", altServiceId: svcA2, time: "02:30" }), [], TODAY));
+    expect(m.ok).toBe(true);
+    if (m.ok) expect((await pick("recurrences", "alt_service_id", m.id)).data).toMatchObject({ alt_service_id: null });
+    await as(A, (db) => db.query("update public.services set active = false where id = $1", [svcA2]));
+    try {
+      expect(await as(A, (db) => createRecurrence(db, A.actor, mkId(), values({ altServiceId: svcA2, time: "01:00" }), [], TODAY))).toMatchObject({
+        ok: false,
+        error: "O serviço alternado está desativado.",
+      });
+    } finally {
+      await as(A, (db) => db.query("update public.services set active = true where id = $1", [svcA2]));
+    }
+  });
+
+  it("alterar a partir de uma data mantém a alternância (começando pelo serviço que caberia na data)", async () => {
+    const old = await as(A, (db) => createRecurrence(db, A.actor, mkId(), values({ altServiceId: svcA2, time: "00:30" }), [], TODAY));
+    expect(old.ok).toBe(true);
+    if (!old.ok) return;
+    // 14/01 seria o serviço alternado: a tela sugere começar por ele (principal e alternado trocados)
+    const r = await as(A, (db) =>
+      changeRecurrenceFrom(db, A.actor, old.id, mkId(), values({ serviceId: svcA2, altServiceId: svcA, time: "00:30", startDate: "2031-01-14" }), [], TODAY),
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect((await occ(r.id)).slice(0, 3).map((o) => o.service_id)).toEqual([svcA2, svcA, svcA2]);
   });
 });
 

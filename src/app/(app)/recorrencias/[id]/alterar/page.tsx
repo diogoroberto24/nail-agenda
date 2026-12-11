@@ -8,7 +8,7 @@ import { getCurrentProfessional } from "@/lib/auth/session";
 import { getRecurrence } from "@/lib/data/recurrences";
 import { listServicesOf } from "@/lib/data/services";
 import { formatPriceInput } from "@/lib/money";
-import { horizonEnd, occurrenceDates } from "@/lib/recurrence/rules";
+import { horizonEnd, occurrencesWithIndex, usesAltService } from "@/lib/recurrence/rules";
 import { ruleOf } from "@/lib/recurrence/service";
 import { todayInZone } from "@/lib/timezone";
 
@@ -32,7 +32,13 @@ async function ChangeRecurrence({ params }: { params: PageProps<"/recorrencias/[
 
   const today = todayInZone();
   // sugere começar na próxima data da regra
-  const next = occurrenceDates(ruleOf(rec), { from: today, until: horizonEnd(today) })[0] ?? today;
+  const nextOccurrence = occurrencesWithIndex(ruleOf(rec), { from: today, until: horizonEnd(today) })[0];
+  const next = nextOccurrence?.date ?? today;
+  // com serviços alternados, a série nova começa pelo serviço que caberia nessa data (a alternância continua igual)
+  const swap = Boolean(rec.alt_service_id && nextOccurrence && usesAltService(nextOccurrence.n));
+  const first = swap
+    ? { serviceId: rec.alt_service_id as string, altServiceId: rec.service_id, duration: rec.alt_duration_minutes ?? rec.duration_minutes, price: rec.alt_price ?? rec.price }
+    : { serviceId: rec.service_id, altServiceId: rec.alt_service_id ?? "", duration: rec.duration_minutes, price: rec.price };
   const services = (await listServicesOf(me.professionalId))
     .filter((s) => s.active)
     .map((s) => ({ id: s.id, name: s.name, durationMinutes: s.default_duration_minutes, price: Number(s.default_price) }));
@@ -47,13 +53,15 @@ async function ChangeRecurrence({ params }: { params: PageProps<"/recorrencias/[
         changeOfId={rec.id}
         defaultValues={{
           clientId: rec.client_id,
-          serviceId: rec.service_id,
+          serviceId: first.serviceId,
+          altServiceId: first.altServiceId,
           frequency: rec.frequency,
           intervalDays: rec.interval_days ? String(rec.interval_days) : "",
+          intervalWeeks: String(rec.interval_weeks || 1),
           startDate: next,
           time: rec.start_time.slice(0, 5),
-          durationMinutes: String(rec.duration_minutes),
-          price: formatPriceInput(Number(rec.price)),
+          durationMinutes: String(first.duration),
+          price: formatPriceInput(Number(first.price)),
           notes: rec.notes ?? "",
           endDate: rec.end_date ?? "",
         }}

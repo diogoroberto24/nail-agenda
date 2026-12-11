@@ -96,6 +96,62 @@ describe("RecurrenceForm", () => {
     expect((actions.preview as ReturnType<typeof vi.fn>).mock.calls[0][0]).toMatchObject({ frequency: "every_days", intervalDays: "10" });
   });
 
+  it("semanal: escolhe de quantas em quantas semanas (padrão: toda semana)", async () => {
+    const { user, actions } = setup();
+    expect(screen.getByRole("radio", { name: "Toda semana" })).toBeChecked();
+    await fillBasics(user); // 02/12/2031, uma terça-feira
+    expect(screen.getByText("Toda terça-feira, como o primeiro atendimento.")).toBeInTheDocument();
+    await user.click(screen.getByRole("radio", { name: "2 semanas" }));
+    expect(screen.getByRole("radio", { name: "2 semanas" })).toBeChecked();
+    expect(screen.getByText("A cada 2 semanas, na terça-feira, como o primeiro atendimento.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Ver as datas" }));
+    await waitFor(() => expect(actions.preview).toHaveBeenCalled());
+    expect((actions.preview as ReturnType<typeof vi.fn>).mock.calls[0][0]).toMatchObject({ frequency: "weekly", intervalWeeks: "2" });
+  });
+
+  it("alternar serviços: escolhe o segundo serviço, esconde duração e preço e envia o alternado", async () => {
+    const { user, actions } = setup();
+    await fillBasics(user);
+    await user.click(screen.getByRole("checkbox", { name: "Alternar com outro serviço" }));
+    expect(screen.queryByLabelText(/Duração \(min\)/)).not.toBeInTheDocument();
+    const alt = screen.getByRole("radiogroup", { name: "Serviço do atendimento seguinte" });
+    expect(within(alt).queryByRole("radio", { name: /Esmaltação/ })).not.toBeInTheDocument(); // o principal não aparece
+    // sem escolher o segundo serviço, avisa
+    await user.click(screen.getByRole("button", { name: "Ver as datas" }));
+    expect(await screen.findByText("Escolha o serviço que se alterna.")).toBeInTheDocument();
+    expect(actions.preview).not.toHaveBeenCalled();
+
+    await user.click(within(alt).getByRole("radio", { name: /Alongamento/ }));
+    expect(screen.getByText(/1º atendimento: Esmaltação; 2º: Alongamento/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Ver as datas" }));
+    await waitFor(() => expect(actions.preview).toHaveBeenCalled());
+    expect((actions.preview as ReturnType<typeof vi.fn>).mock.calls[0][0]).toMatchObject({
+      frequency: "weekly",
+      serviceId: SERVICE,
+      altServiceId: "33333333-3333-4333-8333-333333333333",
+    });
+    // na conferência, cada data mostra o seu serviço
+    expect(await screen.findByText(/alterna Esmaltação/)).toBeInTheDocument();
+  });
+
+  it("desligar a alternância não envia o serviço alternado", async () => {
+    const { user, actions } = setup();
+    await fillBasics(user);
+    await user.click(screen.getByRole("checkbox", { name: "Alternar com outro serviço" }));
+    await user.click(within(screen.getByRole("radiogroup", { name: "Serviço do atendimento seguinte" })).getByRole("radio", { name: /Alongamento/ }));
+    await user.click(screen.getByRole("checkbox", { name: "Alternar com outro serviço" }));
+    expect(screen.getByLabelText(/Duração \(min\)/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Ver as datas" }));
+    await waitFor(() => expect(actions.preview).toHaveBeenCalled());
+    expect((actions.preview as ReturnType<typeof vi.fn>).mock.calls[0][0]).toMatchObject({ altServiceId: "" });
+  });
+
+  it("a escolha de semanas só aparece na semanal", async () => {
+    const { user } = setup();
+    await user.click(screen.getByRole("radio", { name: "Mensal" }));
+    expect(screen.queryByRole("radio", { name: "2 semanas" })).not.toBeInTheDocument();
+  });
+
   it("a data final não pode ser antes do primeiro atendimento", async () => {
     const { user, actions } = setup();
     await fillBasics(user);

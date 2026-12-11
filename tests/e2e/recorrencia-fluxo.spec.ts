@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { MARK, readFixture } from "./helpers";
+import { MARK, readFixture, sql } from "./helpers";
 
 /**
  * Recorrência no celular (390 × 844): criar (com conferência das datas e conflitos), ver na ficha, na lista, na agenda
@@ -140,6 +140,87 @@ test("encerrar pede confirmação, cancela os futuros e a recorrência some da f
   await expect(page.locator("li").filter({ hasText: fx.clientName }).getByText("Recorrente")).toHaveCount(0);
   await page.goto(`/agenda?data=${fx.tomorrow}`);
   await expect(page.locator("li").filter({ hasText: "07:30" }).filter({ has: page.locator("a[href^='/agendamentos/']") })).toHaveCount(0);
+});
+
+test("semanal a cada 2 semanas: escolhe o intervalo, confere as datas de 14 em 14 dias e aparece na ficha", async ({ page }) => {
+  const fx = await openNewRecurrence(page);
+  await expect(page.getByRole("radio", { name: "Toda semana" })).toBeChecked();
+  await fillRule(page, fx.tomorrow, "06:30");
+  await page.getByRole("radio", { name: "2 semanas" }).click();
+  await expect(page.getByText(/^A cada 2 semanas, n[ao] .+, como o primeiro atendimento\.$/)).toBeVisible();
+  await page.screenshot({ path: "test-results/recorrencia-2-semanas-formulario.png", fullPage: true });
+
+  await page.getByRole("button", { name: "Ver as datas" }).click();
+  await expect(page.getByRole("heading", { name: /^A cada 2 semanas, n[ao] .+, às 06:30$/ })).toBeVisible();
+  const total = await page.getByRole("checkbox").count();
+  expect(total).toBeGreaterThanOrEqual(13); // 6 meses de 2 em 2 semanas
+  expect(total).toBeLessThanOrEqual(14);
+  await page.screenshot({ path: "test-results/recorrencia-2-semanas-datas.png", fullPage: true });
+
+  await page.getByRole("button", { name: new RegExp(`^Criar ${total} atendimentos$`) }).click();
+  await expect(page).toHaveURL(new RegExp(`/clientes/${fx.clientId}\\?recorrencia=criada`));
+  await expect(page.getByRole("link", { name: /A cada 2 semanas, n[ao] .+, às 06:30/ })).toBeVisible();
+
+  // a página da recorrência lista os atendimentos de 14 em 14 dias
+  await page.getByRole("link", { name: /às 06:30/ }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Recorrência" })).toBeVisible();
+  await expect(page.getByText(/A cada 2 semanas/).first()).toBeVisible();
+  expect(await page.locator("section ul li").count()).toBeGreaterThanOrEqual(total);
+
+  // alterar a partir de uma data mantém o intervalo escolhido
+  await page.getByRole("link", { name: "Alterar a partir de uma data" }).click();
+  await expect(page.getByRole("radio", { name: "2 semanas" })).toBeChecked();
+  await page.goBack();
+
+  await page.getByRole("button", { name: "Encerrar recorrência" }).click();
+  await page.getByRole("button", { name: "Encerrar", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/clientes/${fx.clientId}\\?recorrencia=encerrada`));
+});
+
+test("dois serviços alternados: manicure numa semana, manicure e pedicure na outra", async ({ page }) => {
+  const fx = readFixture();
+  // segundo serviço da profissional, só para este teste (desativado no final; o teardown apaga)
+  const [alt] = await sql<{ id: string }>(
+    "insert into public.services (salon_id, professional_id, name, default_duration_minutes, default_price) values ($1, $2, $3, 90, 80) returning id",
+    [fx.salonId, fx.proA.id, `${MARK} Mão e pé`],
+  );
+  try {
+    await openNewRecurrence(page);
+    await fillRule(page, fx.tomorrow, "05:30");
+    await page.getByRole("checkbox", { name: "Alternar com outro serviço" }).click();
+    await expect(lbl(page, /Duração \(min\)/)).toHaveCount(0); // cada um usa o padrão do seu serviço
+    const segundo = page.getByRole("radiogroup", { name: "Serviço do atendimento seguinte" });
+    await segundo.getByRole("radio", { name: new RegExp(`${MARK} Mão e pé`) }).click();
+    await expect(page.getByText(/1º atendimento: .*Esmaltação; 2º: .*Mão e pé/)).toBeVisible();
+    await page.screenshot({ path: "test-results/recorrencia-alternada-formulario.png", fullPage: true });
+
+    await page.getByRole("button", { name: "Ver as datas" }).click();
+    await expect(page.getByText(/alterna .*Esmaltação \(40 min · R\$\s50,00\) e .*Mão e pé \(1h30 · R\$\s80,00\)/)).toBeVisible();
+    const linhas = page.locator("ul li").filter({ has: page.getByRole("checkbox") });
+    await expect(linhas.nth(0)).toContainText("Esmaltação");
+    await expect(linhas.nth(1)).toContainText("Mão e pé");
+    await expect(linhas.nth(2)).toContainText("Esmaltação");
+    await page.screenshot({ path: "test-results/recorrencia-alternada-datas.png", fullPage: true });
+
+    const total = await page.getByRole("checkbox").count();
+    await page.getByRole("button", { name: new RegExp(`^Criar ${total} atendimentos$`) }).click();
+    await expect(page).toHaveURL(new RegExp(`/clientes/${fx.clientId}\\?recorrencia=criada`));
+    const link = page.getByRole("link", { name: /às 05:30/ });
+    await expect(link).toContainText(/Alterna: .*Esmaltação \/ .*Mão e pé/);
+
+    await link.click();
+    await expect(page.getByText("Alterna com")).toBeVisible();
+    const proximos = page.locator("section").filter({ has: page.getByRole("heading", { name: "Próximos atendimentos" }) }).locator("li");
+    await expect(proximos.nth(0)).toContainText("Esmaltação");
+    await expect(proximos.nth(1)).toContainText("Mão e pé");
+    await page.screenshot({ path: "test-results/recorrencia-alternada-pagina.png", fullPage: true });
+
+    await page.getByRole("button", { name: "Encerrar recorrência" }).click();
+    await page.getByRole("button", { name: "Encerrar", exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/clientes/${fx.clientId}\\?recorrencia=encerrada`));
+  } finally {
+    await sql("update public.services set active = false where id = $1", [alt.id]);
+  }
 });
 
 test("a colega não consegue abrir a recorrência de outra profissional pelo endereço", async ({ page }) => {

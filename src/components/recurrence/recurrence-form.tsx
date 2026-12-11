@@ -24,7 +24,7 @@ import {
   toRule,
   type RecurrenceFormValues,
 } from "@/lib/recurrence/schema";
-import { formatDateBR, formatShortWeekday } from "@/lib/timezone";
+import { formatDateBR, formatShortWeekday, isValidDateString } from "@/lib/timezone";
 import { newUuid } from "@/lib/uuid";
 import { useFormIds } from "@/lib/use-form-ids";
 import { cn } from "@/lib/utils";
@@ -69,6 +69,13 @@ const FREQUENCIES: {
   { value: "every_days", label: "A cada X dias" },
 ];
 
+const WEEK_INTERVALS = [
+  { value: "1", label: "Toda semana" },
+  { value: "2", label: "2 semanas" },
+  { value: "3", label: "3 semanas" },
+  { value: "4", label: "4 semanas" },
+] as const;
+
 const weekdayLabel = (date: string) => {
   const w = formatShortWeekday(date);
   return w.charAt(0).toUpperCase() + w.slice(1);
@@ -101,6 +108,8 @@ export function RecurrenceForm({
     setValue,
     getValues,
     reset,
+    setError: setFieldError,
+    clearErrors,
     formState: { errors },
   } = useForm<RecurrenceFormValues>({
     resolver: zodResolver(recurrenceSchema),
@@ -109,6 +118,8 @@ export function RecurrenceForm({
       serviceId: "",
       frequency: "weekly",
       intervalDays: "",
+      intervalWeeks: "1",
+      altServiceId: "",
       startDate: "",
       time: "",
       durationMinutes: "",
@@ -118,23 +129,50 @@ export function RecurrenceForm({
       ...defaultValues,
     },
   });
-  const [frequency, serviceId, notes] = useWatch({
+  const [frequency, serviceId, notes, intervalWeeks, startDate, altServiceId] = useWatch({
     control,
-    name: ["frequency", "serviceId", "notes"],
+    name: ["frequency", "serviceId", "notes", "intervalWeeks", "startDate", "altServiceId"],
   });
   const service = services.find((s) => s.id === serviceId);
+  // alternar dois serviços (só na semanal): cada atendimento usa a duração e o preço padrão do seu serviço
+  const [alternating, setAlternating] = useState(() => Boolean(defaultValues.altServiceId));
+  const isAlternating = alternating && frequency === "weekly";
+  const altService = isAlternating ? services.find((s) => s.id === altServiceId) : undefined;
+
+  function resetToServiceDefaults() {
+    const main = services.find((s) => s.id === getValues("serviceId"));
+    if (!main) return;
+    setValue("durationMinutes", String(main.durationMinutes), { shouldValidate: true });
+    setValue("price", formatPriceInput(main.price), { shouldValidate: true });
+  }
+
+  function toggleAlternating(on: boolean) {
+    setAlternating(on);
+    if (on) resetToServiceDefaults();
+    else {
+      setValue("altServiceId", "");
+      clearErrors("altServiceId");
+    }
+  }
 
   function chooseService(option: RecurrenceServiceOption) {
     if (option.id === getValues("serviceId")) return;
     setValue("serviceId", option.id, { shouldValidate: true });
+    if (getValues("altServiceId") === option.id) setValue("altServiceId", "");
     setValue("durationMinutes", String(option.durationMinutes), {
       shouldValidate: true,
     });
     setValue("price", formatPriceInput(option.price), { shouldValidate: true });
   }
 
-  function onPreview(values: RecurrenceFormValues) {
+  function onPreview(formValues: RecurrenceFormValues) {
     setError(null);
+    if (isAlternating && !formValues.altServiceId) {
+      setFieldError("altServiceId", { message: "Escolha o serviço que se alterna." });
+      return;
+    }
+    // sem alternância (desligada ou fora da semanal), o serviço alternado não vai junto
+    const values = isAlternating ? formValues : { ...formValues, altServiceId: "" };
     startTransition(async () => {
       let result;
       try {
@@ -170,15 +208,17 @@ export function RecurrenceForm({
     startTransition(async () => {
       const skippedDates = [...skipped];
       try {
+        const sent = isAlternating ? values : { ...values, altServiceId: "" };
         const result = changeOfId
-          ? await actions.change(changeOfId, attemptId, values, skippedDates)
-          : await actions.create(attemptId, values, skippedDates);
+          ? await actions.change(changeOfId, attemptId, sent, skippedDates)
+          : await actions.create(attemptId, sent, skippedDates);
         if (!result.ok) {
           setError(result.error);
           return;
         }
         // o Next mantém a tela montada (escondida): sem isso, "Nova recorrência" reabriria preenchida e reaproveitaria a tentativa
         reset();
+        setAlternating(false);
         setPlan(null);
         setSkipped(new Set());
         setAttemptId(newUuid());
@@ -224,11 +264,19 @@ export function RecurrenceForm({
             <CalendarClock className="size-5 text-rose-deep" aria-hidden />
             {describeRule(rule)}, às {values.time}
           </h2>
-          <p className="text-[0.95rem] text-taupe-soft">
-            {clientName} · {service?.name} ·{" "}
-            {formatDuration(Number(values.durationMinutes))} ·{" "}
-            {formatBRL(parsePrice(values.price) ?? 0)}
-          </p>
+          {altService ? (
+            <p className="text-[0.95rem] text-taupe-soft">
+              {clientName} · alterna {service?.name} ({formatDuration(service?.durationMinutes ?? 0)} ·{" "}
+              {formatBRL(service?.price ?? 0)}) e {altService.name} ({formatDuration(altService.durationMinutes)} ·{" "}
+              {formatBRL(altService.price)})
+            </p>
+          ) : (
+            <p className="text-[0.95rem] text-taupe-soft">
+              {clientName} · {service?.name} ·{" "}
+              {formatDuration(Number(values.durationMinutes))} ·{" "}
+              {formatBRL(parsePrice(values.price) ?? 0)}
+            </p>
+          )}
         </section>
 
         <section aria-labelledby={id("datas")} className="space-y-3">
@@ -268,6 +316,11 @@ export function RecurrenceForm({
                           {weekdayLabel(o.date)}, {formatDateBR(o.date)} às{" "}
                           {o.time}
                         </span>
+                        {altService && (
+                          <span className="block truncate text-sm text-taupe-soft">
+                            {o.alt ? altService.name : service?.name}
+                          </span>
+                        )}
                         {o.conflict && (
                           <span className="mt-0.5 flex items-center gap-1.5 text-sm text-[#6b4e12] no-underline">
                             <TriangleAlert
@@ -448,9 +501,108 @@ export function RecurrenceForm({
           )}
         />
         {frequency === "weekly" && (
-          <p className="text-sm text-taupe-soft">
-            Repete no mesmo dia da semana do primeiro atendimento.
-          </p>
+          <div className="space-y-2 pt-2">
+            <p id={id("weeks")} className="text-sm font-medium text-cocoa">
+              De quantas em quantas semanas
+            </p>
+            <Controller
+              control={control}
+              name="intervalWeeks"
+              render={({ field }) => (
+                <div
+                  role="radiogroup"
+                  aria-labelledby={id("weeks")}
+                  className="grid grid-cols-4 gap-2"
+                >
+                  {WEEK_INTERVALS.map((w) => {
+                    const checked = (field.value || "1") === w.value;
+                    return (
+                      <button
+                        key={w.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={checked}
+                        onClick={() => field.onChange(w.value)}
+                        className={cn(
+                          "min-h-12 rounded-xl border px-1 text-sm leading-tight font-medium",
+                          checked
+                            ? "border-cocoa bg-cocoa text-offwhite"
+                            : "border-border bg-card text-cocoa",
+                        )}
+                      >
+                        {w.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            />
+            <p className="text-sm text-taupe-soft">
+              {isValidDateString(startDate ?? "")
+                ? `${describeRule({ frequency: "weekly", intervalDays: null, intervalWeeks: Number(intervalWeeks || "1"), startDate: startDate as string })}, como o primeiro atendimento.`
+                : "Repete no mesmo dia da semana do primeiro atendimento."}
+            </p>
+            <label
+              htmlFor={id("alternar")}
+              className="flex min-h-11 cursor-pointer items-center gap-3 pt-2 text-sm font-medium text-cocoa"
+            >
+              <Checkbox
+                id={id("alternar")}
+                checked={alternating}
+                onCheckedChange={(v) => toggleAlternating(v === true)}
+              />
+              Alternar com outro serviço
+            </label>
+            {alternating && (
+              <div className="space-y-2">
+                <p id={id("alt")} className="text-sm font-medium text-cocoa">
+                  Serviço do atendimento seguinte
+                </p>
+                <Controller
+                  control={control}
+                  name="altServiceId"
+                  render={({ field }) => (
+                    <div role="radiogroup" aria-labelledby={id("alt")} className="space-y-2">
+                      {services
+                        .filter((s) => s.id !== serviceId)
+                        .map((s) => {
+                          const selected = s.id === field.value;
+                          return (
+                            <button
+                              key={s.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={selected}
+                              onClick={() => {
+                                field.onChange(s.id);
+                                clearErrors("altServiceId");
+                              }}
+                              className={cn(
+                                "flex min-h-14 w-full items-center justify-between gap-3 rounded-xl border px-4 text-left",
+                                selected ? "border-cocoa bg-cocoa text-offwhite" : "border-border bg-card text-cocoa",
+                              )}
+                            >
+                              <span className="min-w-0 truncate font-medium">{s.name}</span>
+                              <span className={cn("shrink-0 text-sm", selected ? "text-offwhite/80" : "text-taupe-soft")}>
+                                {formatDuration(s.durationMinutes)} · {formatBRL(s.price)}
+                              </span>
+                            </button>
+                          );
+                        })}
+                    </div>
+                  )}
+                />
+                {errors.altServiceId && (
+                  <p className="text-sm text-destructive">{errors.altServiceId.message}</p>
+                )}
+                <p className="text-sm text-taupe-soft">
+                  {service && altService
+                    ? `1º atendimento: ${service.name}; 2º: ${altService.name}; e assim por diante. Cada um com a duração e o preço padrão do seu serviço.`
+                    : "Os atendimentos alternam entre o serviço escolhido acima e este, cada um com a duração e o preço padrão do seu serviço."}
+                </p>
+              </div>
+            )}
+          </div>
         )}
         {frequency === "monthly" && (
           <p className="text-sm text-taupe-soft">
@@ -477,38 +629,40 @@ export function RecurrenceForm({
         )}
       </fieldset>
 
-      <div className="grid grid-cols-2 gap-3">
-        <Field
-          id={id("duration")}
-          label="Duração (min)"
-          error={errors.durationMinutes?.message}
-          hint={service ? `Padrão: ${service.durationMinutes} min` : undefined}
-        >
-          <Input
+      {isAlternating ? null : (
+        <div className="grid grid-cols-2 gap-3">
+          <Field
             id={id("duration")}
-            inputMode="numeric"
-            autoComplete="off"
-            aria-invalid={errors.durationMinutes ? true : undefined}
-            aria-describedby={`${id("duration")}-msg`}
-            {...register("durationMinutes")}
-          />
-        </Field>
-        <Field
-          id={id("price")}
-          label="Preço (R$)"
-          error={errors.price?.message}
-          hint={service ? `Padrão: ${formatBRL(service.price)}` : undefined}
-        >
-          <Input
+            label="Duração (min)"
+            error={errors.durationMinutes?.message}
+            hint={service ? `Padrão: ${service.durationMinutes} min` : undefined}
+          >
+            <Input
+              id={id("duration")}
+              inputMode="numeric"
+              autoComplete="off"
+              aria-invalid={errors.durationMinutes ? true : undefined}
+              aria-describedby={`${id("duration")}-msg`}
+              {...register("durationMinutes")}
+            />
+          </Field>
+          <Field
             id={id("price")}
-            inputMode="decimal"
-            autoComplete="off"
-            aria-invalid={errors.price ? true : undefined}
-            aria-describedby={`${id("price")}-msg`}
-            {...register("price")}
-          />
-        </Field>
-      </div>
+            label="Preço (R$)"
+            error={errors.price?.message}
+            hint={service ? `Padrão: ${formatBRL(service.price)}` : undefined}
+          >
+            <Input
+              id={id("price")}
+              inputMode="decimal"
+              autoComplete="off"
+              aria-invalid={errors.price ? true : undefined}
+              aria-describedby={`${id("price")}-msg`}
+              {...register("price")}
+            />
+          </Field>
+        </div>
+      )}
 
       <Field
         id={id("end")}

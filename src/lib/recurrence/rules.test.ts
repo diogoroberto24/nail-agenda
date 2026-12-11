@@ -9,13 +9,16 @@ import {
   MAX_OCCURRENCES,
   nthOccurrence,
   occurrenceDates,
+  occurrencesWithIndex,
   planOccurrences,
+  usesAltService,
   type RecurrenceRule,
 } from "./rules";
 
 const rule = (over: Partial<RecurrenceRule> = {}): RecurrenceRule => ({
   frequency: "weekly",
   intervalDays: null,
+  intervalWeeks: 1,
   startDate: "2026-10-13", // terça-feira
   endDate: null,
   skippedDates: [],
@@ -55,6 +58,33 @@ describe("semanal", () => {
     expect(d.length).toBe(27); // de 10/10/2026 a 10/04/2027, inclusive
     expect(d[0]).toBe("2026-10-10");
     expect(d.at(-1)).toBe("2027-04-10");
+  });
+});
+
+describe("semanal a cada 2, 3 ou 4 semanas", () => {
+  it("a cada 2 semanas cai sempre no mesmo dia da semana", () => {
+    const d = occurrenceDates(rule({ intervalWeeks: 2 }), { from: "2026-10-01", until: "2026-12-01" });
+    expect(d).toEqual(["2026-10-13", "2026-10-27", "2026-11-10", "2026-11-24"]);
+  });
+
+  it("a cada 4 semanas", () => {
+    const d = occurrenceDates(rule({ intervalWeeks: 4 }), { from: "2026-10-01", until: "2027-01-31" });
+    expect(d).toEqual(["2026-10-13", "2026-11-10", "2026-12-08", "2027-01-05"]);
+  });
+
+  it("repor a partir de hoje mantém o compasso contado da data de início", () => {
+    // início 13/10; hoje 20/10 (semana "de folga"): a próxima é 27/10, não 20/10
+    const d = occurrenceDates(rule({ intervalWeeks: 2 }), { from: "2026-10-20", until: "2026-11-15" });
+    expect(d).toEqual(["2026-10-27", "2026-11-10"]);
+  });
+
+  it("pula as datas marcadas e respeita a data final", () => {
+    const d = occurrenceDates(rule({ intervalWeeks: 2, skippedDates: ["2026-10-27"], endDate: "2026-11-24" }), { from: "2026-10-01", until: "2027-06-01" });
+    expect(d).toEqual(["2026-10-13", "2026-11-10", "2026-11-24"]);
+  });
+
+  it("intervalo inválido não gera nada", () => {
+    expect(occurrenceDates(rule({ intervalWeeks: 0 }), { from: "2026-10-01", until: "2026-12-31" })).toEqual([]);
   });
 });
 
@@ -157,11 +187,60 @@ describe("conferência antes de criar", () => {
   });
 });
 
+describe("dois serviços alternados", () => {
+  it("a posição conta a partir do primeiro atendimento: 1º, 3º... principal; 2º, 4º... alternado", () => {
+    const o = occurrencesWithIndex(rule(), { from: "2026-10-01", until: "2026-11-03" });
+    expect(o).toEqual([
+      { date: "2026-10-13", n: 0 },
+      { date: "2026-10-20", n: 1 },
+      { date: "2026-10-27", n: 2 },
+      { date: "2026-11-03", n: 3 },
+    ]);
+    expect(o.map((x) => usesAltService(x.n))).toEqual([false, true, false, true]);
+  });
+
+  it("pular uma semana não troca a ordem das seguintes", () => {
+    const o = occurrencesWithIndex(rule({ skippedDates: ["2026-10-20"] }), { from: "2026-10-01", until: "2026-11-03" });
+    expect(o.map((x) => [x.date, usesAltService(x.n)])).toEqual([
+      ["2026-10-13", false],
+      ["2026-10-27", false],
+      ["2026-11-03", true],
+    ]);
+  });
+
+  it("repor a partir de hoje mantém a alternância contada da data de início", () => {
+    const o = occurrencesWithIndex(rule(), { from: "2026-10-21", until: "2026-11-03" });
+    expect(o.map((x) => [x.date, usesAltService(x.n)])).toEqual([
+      ["2026-10-27", false],
+      ["2026-11-03", true],
+    ]);
+  });
+
+  it("na conferência, cada data usa a duração do seu serviço (conflito inclusive)", () => {
+    // 20/10 (alternado, 120 min) cruza um atendimento às 11:30; com 45 min não cruzaria
+    const busy = [{ startAt: zonedDateTimeToUtc("2026-10-20", "11:30").toISOString(), endAt: zonedDateTimeToUtc("2026-10-20", "12:00").toISOString() }];
+    const plan = planOccurrences(rule(), "10:00", 45, busy, { from: "2026-10-13", until: "2026-10-27" }, 120);
+    expect(plan.map((p) => [p.date, p.alt, p.conflict])).toEqual([
+      ["2026-10-13", false, false],
+      ["2026-10-20", true, true],
+      ["2026-10-27", false, false],
+    ]);
+    expect(plan[1].endAt).toBe(zonedDateTimeToUtc("2026-10-20", "12:00").toISOString());
+    expect(plan[0].endAt).toBe(zonedDateTimeToUtc("2026-10-13", "10:45").toISOString());
+  });
+
+  it("sem alternância nenhuma data é marcada como alternada", () => {
+    expect(planOccurrences(rule(), "10:00", 45, [], { from: "2026-10-13", until: "2026-10-27" }).some((p) => p.alt)).toBe(false);
+  });
+});
+
 describe("texto da regra e validação", () => {
   it("descreve em português", () => {
     expect(describeRule(rule())).toBe("Toda terça-feira");
     expect(describeRule(rule({ startDate: "2026-10-10" }))).toBe("Todo sábado");
     expect(describeRule(rule({ startDate: "2026-10-11" }))).toBe("Todo domingo");
+    expect(describeRule(rule({ intervalWeeks: 2 }))).toBe("A cada 2 semanas, na terça-feira");
+    expect(describeRule(rule({ intervalWeeks: 3, startDate: "2026-10-10" }))).toBe("A cada 3 semanas, no sábado");
     expect(describeRule(rule({ frequency: "monthly", startDate: "2026-10-15" }))).toBe("Todo dia 15");
     expect(describeRule(rule({ frequency: "monthly", startDate: "2026-10-31" }))).toBe("Todo mês, no dia 31 (ou no último dia)");
     expect(describeRule(rule({ frequency: "every_days", intervalDays: 10 }))).toBe("A cada 10 dias");
@@ -177,6 +256,11 @@ describe("texto da regra e validação", () => {
     expect(isRuleValid(rule({ frequency: "every_days", intervalDays: 2.5 }))).toBe(false);
     expect(isRuleValid(rule({ frequency: "every_days", intervalDays: null }))).toBe(false);
     expect(isRuleValid(rule({ frequency: "weekly", intervalDays: 7 }))).toBe(false); // X só vale em "a cada X dias"
+    expect(isRuleValid(rule({ intervalWeeks: 2 }))).toBe(true);
+    expect(isRuleValid(rule({ intervalWeeks: 4 }))).toBe(true);
+    expect(isRuleValid(rule({ intervalWeeks: 5 }))).toBe(false);
+    expect(isRuleValid(rule({ intervalWeeks: 0 }))).toBe(false);
+    expect(isRuleValid(rule({ frequency: "monthly", intervalWeeks: 2 }))).toBe(false); // semanas só valem na semanal
     expect(isRuleValid(rule({ startDate: "2026-02-31" }))).toBe(false);
     expect(isRuleValid(rule({ endDate: "2026-10-01" }))).toBe(false); // fim antes do início
     expect(isRuleValid(rule({ endDate: "2026-10-13" }))).toBe(true); // fim no próprio dia de início
